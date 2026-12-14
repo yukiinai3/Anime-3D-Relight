@@ -7,7 +7,7 @@
 GPU 加速的动漫 3D 打光插件 — Adobe After Effects 2021–2026+ 原生 DirectX 11 `.aex` + 极简一键 CEP 面板 + 通用 Agent MCP / CLI
 
 [![Release](https://img.shields.io/github/v/release/yukiinai3/Anime-3D-Relight?label=Download%20Release&color=blue)](https://github.com/yukiinai3/Anime-3D-Relight/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-Non--Commercial%20Only-orange.svg)](LICENSE)
 
 <br /><br />
 
@@ -113,5 +113,7 @@ npm run package
 
 ## 开源协议与第三方致谢
 
-- 本项目原创源代码基于 **[MIT License](LICENSE)** 开源。
+- 本项目原创源代码与插件采用 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（**仅限非商业用途**）：
+  - ✅ **允许**：个人学习、研究、非盈利 AMV / MAD / 二创制作，以及保留原作者署名与本协议的非商用修改与分享。
+  - ❌ **禁止**：未经作者（`yukiinai3`）书面授权，**严禁用于任何商业用途**（包括但不限于倒卖插件/整合包、打包进付费课程或付费资源合集、商业接单与企业盈利项目等）。
 - 本项目使用并致谢 **Depth Anything V2**、**Video-Depth-Anything**、**ONNX Runtime (DirectML)**、**Sharp**、**Node.js**、**FFmpeg** 等优秀开源项目与深度学习模型。完整的原作者署名、上游仓库链接与对应开源协议（Apache-2.0 / MIT / LGPL-3.0 / GPL-3.0）请参见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。

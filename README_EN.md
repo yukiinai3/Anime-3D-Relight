@@ -7,7 +7,7 @@
 GPU-Accelerated 3D Anime Relighting for Adobe After Effects 2021–2026+ — Native DirectX 11 SmartFX `.aex` + 1-Click CEP Helper + Universal Agent MCP / CLI
 
 [![Release](https://img.shields.io/github/v/release/yukiinai3/Anime-3D-Relight?label=Download%20Release&color=blue)](https://github.com/yukiinai3/Anime-3D-Relight/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-Non--Commercial%20Only-orange.svg)](LICENSE)
 
 <br /><br />
 
@@ -113,5 +113,7 @@ npm run package
 
 ## License & Third-Party Acknowledgements
 
-- Original source code in this repository is licensed under the **[MIT License](LICENSE)**.
+- Original source code and plugin builds in this repository are licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (**Non-Commercial Use Only**):
+  - ✅ **Permitted**: Personal study, research, non-profit AMV / fan edits, and non-commercial modification/redistribution with attribution and license notice preserved.
+  - ❌ **Prohibited**: Any commercial use without prior written permission from the author (`yukiinai3`), including reselling the plugin or offline bundle, bundling into paid packs/courses, or commercial/client production.
 - This project relies on and gratefully acknowledges **Depth Anything V2**, **Video-Depth-Anything**, **ONNX Runtime (DirectML)**, **Sharp**, **Node.js**, and **FFmpeg**. Full author credits, upstream repository links, and license details (Apache-2.0 / MIT / LGPL-3.0 / GPL-3.0) are documented in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
