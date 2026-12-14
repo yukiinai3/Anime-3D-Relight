@@ -9,6 +9,10 @@ GPU-Accelerated 3D Anime Relighting for Adobe After Effects 2021–2026+ — Nat
 [![Release](https://img.shields.io/github/v/release/yukiinai3/Anime-3D-Relight?label=Download%20Release&color=blue)](https://github.com/yukiinai3/Anime-3D-Relight/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+<br /><br />
+
+<img src="docs/preview_ae_relight.jpg" alt="Anime 3D Relight After Effects Live Preview" width="100%" />
+
 </div>
 
 ---
