@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { estimateDepth16Png, warmupDepthEngine, getActiveBackend } from './lib/depthEngine.mjs';
@@ -12,6 +13,7 @@ import {
   startVideoDepthJobFromFile,
   startVideoDepthJobFromFramesDir,
   getVideoJob,
+  hasActiveVideoJobs,
   runProc,
   VIDEO_CACHE_ROOT,
   EXPORT_TEMP_ROOT,
@@ -21,6 +23,39 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const PRESETS_PATH = path.resolve(__dirname, 'config', 'presets.json');
 const PORT = Number(process.env.PORT || 3737);
+
+// Smart idle & AE-exit auto-shutdown to release 100% GPU VRAM & RAM when unused.
+// Set A3DR_AUTO_SHUTDOWN_SEC=0 to disable auto-shutdown.
+const AUTO_SHUTDOWN_SEC =
+  process.env.A3DR_AUTO_SHUTDOWN_SEC !== undefined
+    ? Math.max(0, Number(process.env.A3DR_AUTO_SHUTDOWN_SEC) || 0)
+    : 300; // Default: 5 minutes idle -> exit cleanly and free VRAM!
+const WATCH_AE = process.env.A3DR_WATCH_AE === '1';
+let lastActivityMs = Date.now();
+let activeRequests = 0;
+let shuttingDown = false;
+
+function triggerCleanShutdown(reason) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] ${reason} — releasing GPU VRAM & exiting cleanly.`);
+  try {
+    server.close(() => process.exit(0));
+  } catch {
+    process.exit(0);
+  }
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+function isAfterEffectsRunning() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(true);
+    execFile('tasklist', ['/FI', 'IMAGENAME eq AfterFX.exe', '/NH'], { windowsHide: true }, (err, stdout) => {
+      if (err) return resolve(true); // Fail-safe: don't kill if tasklist unavailable
+      resolve(String(stdout || '').toLowerCase().includes('afterfx.exe'));
+    });
+  });
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -72,6 +107,7 @@ async function readJsonBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
+  let trackedWork = false;
   try {
     setCors(res);
     if (req.method === 'OPTIONS') {
@@ -82,19 +118,26 @@ const server = http.createServer(async (req, res) => {
 
     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 
-    // Health & capability discovery
+    // Health & capability discovery (does NOT reset idle timer so CEP polling won't block VRAM release!)
     if (url.pathname === '/api/health') {
       sendJson(res, 200, {
         ok: true,
-        port: PORT,
+        port: activePort,
         model: 'depth-anything-v2-small + video-depth-anything-small (T=32) + neuflow-v2',
         backend: getActiveBackend(),
         vdaBackend: getVdaBackend(),
         vdaReady: await isVdaAvailable(),
         flowReady: await isFlowAvailable(),
+        idleSec: Math.floor((Date.now() - lastActivityMs) / 1000),
+        autoShutdownSec: AUTO_SHUTDOWN_SEC,
       });
       return;
     }
+
+    // Any real request resets idle countdown and prevents shutdown while in-flight
+    trackedWork = true;
+    activeRequests++;
+    lastActivityMs = Date.now();
 
     // Single-source-of-truth presets (hot-reloaded from config/presets.json)
     if (url.pathname === '/api/presets' && req.method === 'GET') {
@@ -634,8 +677,36 @@ const server = http.createServer(async (req, res) => {
       console.error('[Server Error]', err);
       sendJson(res, 500, { error: err.message });
     }
+  } finally {
+    if (trackedWork) {
+      activeRequests = Math.max(0, activeRequests - 1);
+      lastActivityMs = Date.now();
+    }
   }
 });
+
+// Background idle & AE-exit watchdog (zero overhead)
+if (AUTO_SHUTDOWN_SEC > 0 || WATCH_AE) {
+  const tickMs = AUTO_SHUTDOWN_SEC > 0 ? Math.min(15000, Math.max(1000, Math.floor(AUTO_SHUTDOWN_SEC * 500))) : 15000;
+  const watchdog = setInterval(async () => {
+    if (shuttingDown) return;
+    if (activeRequests > 0 || hasActiveVideoJobs()) {
+      lastActivityMs = Date.now();
+      return;
+    }
+    if (WATCH_AE) {
+      const aeAlive = await isAfterEffectsRunning();
+      if (!aeAlive) {
+        triggerCleanShutdown('After Effects closed');
+        return;
+      }
+    }
+    if (AUTO_SHUTDOWN_SEC > 0 && Date.now() - lastActivityMs >= AUTO_SHUTDOWN_SEC * 1000) {
+      triggerCleanShutdown(`Idle for ${AUTO_SHUTDOWN_SEC}s`);
+    }
+  }, tickMs);
+  watchdog.unref();
+}
 
 const CANDIDATE_PORTS = process.env.PORT ? [Number(process.env.PORT)] : [3737, 3738, 18737];
 let activePort = CANDIDATE_PORTS[0];

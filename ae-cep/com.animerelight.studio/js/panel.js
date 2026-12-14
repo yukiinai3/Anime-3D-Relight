@@ -372,8 +372,10 @@
         }
       } catch (e) {}
     }
-    dotAi.className = "dot err";
-    dotAi.title = "本地 GPU 深度服务未启动";
+    dotAi.className = "dot idle";
+    dotAi.title = uiLang === "en"
+      ? "GPU engine in standby (auto-wakes on bake; releases VRAM after 5m idle or AE exit)"
+      : "GPU 引擎待机中（点击生成自动唤醒，空闲 5 分钟或关闭 AE 自动释放显存）";
     return false;
   }
 
@@ -435,7 +437,10 @@
       if (rt) {
         setStatus("正在自动启动本地 GPU 深度引擎...");
         try {
-          const env = Object.assign({}, process.env);
+          const env = Object.assign({}, process.env, {
+            A3DR_AUTO_SHUTDOWN_SEC: "300",
+            A3DR_WATCH_AE: "1",
+          });
           if (rt.ffmpegDir && nodeFs.existsSync(rt.ffmpegDir)) {
             env.PATH = rt.ffmpegDir + ";" + (env.PATH || "");
           }
@@ -664,7 +669,12 @@
     }
   });
 
-  btnOpenWeb.addEventListener("click", () => {
+  btnOpenWeb.addEventListener("click", async () => {
+    const alive = await ensureBackendRunning();
+    if (!alive) {
+      setStatus(uiLang === "en" ? "Failed to wake local GPU Web Studio." : "无法唤醒本地 GPU Web Studio 服务。", "err");
+      return;
+    }
     if (cep && typeof cep.openURLInDefaultBrowser === "function") {
       cep.openURLInDefaultBrowser(API_BASE);
     } else if (nodeCp) {
