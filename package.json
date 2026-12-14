@@ -1,0 +1,24 @@
+{
+  "name": "anime-relight-demo",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "GPU-Accelerated Anime 3D Relight Studio — Native DX11 .aex Plugin (AE 2021-2026+) + CEP Helper + MCP Server + Universal Agent Skill",
+  "bin": {
+    "anime-relight": "./bin/relight-cli.mjs",
+    "anime-relight-mcp": "./mcp/server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "mcp": "node mcp/server.mjs",
+    "cli": "node bin/relight-cli.mjs",
+    "build-aex": "powershell -ExecutionPolicy Bypass -File ae-plugin/build_aex.ps1",
+    "sync-ae": "powershell -ExecutionPolicy Bypass -File ae-cep/install_ae_cep.ps1",
+    "package": "powershell -ExecutionPolicy Bypass -File scripts/build_release.ps1",
+    "precompute": "node scripts/precompute_depth.mjs",
+    "test-mcp": "node scripts/test_mcp.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.0",
+    "sharp": "^0.33.5"
+  }
+}

@@ -1,0 +1,871 @@
+#include "Anime3DRelight.h"
+#include "D3D11Relighter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kDeg2Rad = kPi / 180.0f;
+
+// ============================================================================
+// Built-in 16-bit Depth Cache Reader (.a3d) — ZERO AE Depth Layer needed!
+// Format: 32-byte header + frameCount * width * height * uint16_t [0..65535]
+// Stored at: %LOCALAPPDATA%\Anime3DRelight\caches\cache_<id>.a3d
+// ============================================================================
+#pragma pack(push, 1)
+struct A3DHeader {
+    uint32_t magic;      // 0x44334144 ('DA3D')
+    uint32_t version;    // 1
+    uint32_t width;
+    uint32_t height;
+    uint32_t frameCount;
+    float    fps;
+    float    startSec;
+    uint32_t reserved;
+};
+#pragma pack(pop)
+static_assert(sizeof(A3DHeader) == 32, "A3DHeader must be 32 bytes");
+
+struct DepthCacheEntry {
+    int32_t  id         = 0;
+    uint32_t width      = 0;
+    uint32_t height     = 0;
+    uint32_t frameCount = 0;
+    float    fps        = 24.0f;
+    float    startSec   = 0.0f;
+    uint64_t fileMtime  = 0;
+    std::vector<uint16_t> pixels; // contiguous [frameCount * width * height]
+};
+
+class DepthCacheStore {
+public:
+    static DepthCacheStore& Instance() {
+        static DepthCacheStore s;
+        return s;
+    }
+
+    std::shared_ptr<DepthCacheEntry> Get(int32_t cacheId) {
+        if (cacheId <= 0) return nullptr;
+        wchar_t envBuf[MAX_PATH] = {};
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return nullptr;
+
+        std::wstring path = std::wstring(envBuf, n) + L"\\Anime3DRelight\\caches\\cache_" + std::to_wstring(cacheId) + L".a3d";
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return nullptr;
+        ULARGE_INTEGER uli;
+        uli.LowPart  = fad.ftLastWriteTime.dwLowDateTime;
+        uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        const uint64_t mtime = uli.QuadPart;
+
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            auto it = map_.find(cacheId);
+            if (it != map_.end() && it->second && it->second->fileMtime == mtime) {
+                return it->second;
+            }
+        }
+
+        // Load from disk outside lock
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return nullptr;
+
+        A3DHeader hdr = {};
+        DWORD br = 0;
+        if (!ReadFile(h, &hdr, sizeof(hdr), &br, nullptr) || br != sizeof(hdr) || hdr.magic != 0x44334144u || hdr.version != 1) {
+            CloseHandle(h);
+            return nullptr;
+        }
+        if (hdr.width == 0 || hdr.height == 0 || hdr.frameCount == 0 || hdr.width > 4096 || hdr.height > 4096 || hdr.frameCount > 10000) {
+            CloseHandle(h);
+            return nullptr;
+        }
+
+        const size_t totalPixels = static_cast<size_t>(hdr.frameCount) * hdr.width * hdr.height;
+        const size_t totalBytes  = totalPixels * sizeof(uint16_t);
+        auto entry = std::make_shared<DepthCacheEntry>();
+        entry->id         = cacheId;
+        entry->width      = hdr.width;
+        entry->height     = hdr.height;
+        entry->frameCount = hdr.frameCount;
+        entry->fps        = (hdr.fps > 1.0f && hdr.fps <= 120.0f) ? hdr.fps : 24.0f;
+        entry->startSec   = hdr.startSec;
+        entry->fileMtime  = mtime;
+        entry->pixels.resize(totalPixels);
+
+        size_t offset = 0;
+        uint8_t* dst = reinterpret_cast<uint8_t*>(entry->pixels.data());
+        bool readOk = true;
+        while (offset < totalBytes) {
+            DWORD chunk = static_cast<DWORD>(std::min<size_t>(totalBytes - offset, 64 * 1024 * 1024));
+            DWORD got = 0;
+            if (!ReadFile(h, dst + offset, chunk, &got, nullptr) || got == 0) {
+                readOk = false;
+                break;
+            }
+            offset += got;
+        }
+        CloseHandle(h);
+        if (!readOk) return nullptr;
+
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (map_.size() >= 4 && map_.find(cacheId) == map_.end()) {
+            map_.clear(); // Keep memory bounded (< ~120 MB)
+        }
+        map_[cacheId] = entry;
+        return entry;
+    }
+
+    void RememberLayerCache(uint32_t layerId, int32_t cacheId) {
+        if (layerId == 0 || cacheId <= 0) return;
+        std::lock_guard<std::mutex> lk(mtx_);
+        layerToCache_[layerId] = cacheId;
+    }
+
+    int32_t RecallLayerCache(uint32_t layerId) {
+        if (layerId == 0) return 0;
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = layerToCache_.find(layerId);
+        return (it != layerToCache_.end()) ? it->second : 0;
+    }
+
+    void Clear() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        map_.clear();
+        layerToCache_.clear();
+    }
+
+private:
+    std::mutex mtx_;
+    std::unordered_map<int32_t, std::shared_ptr<DepthCacheEntry>> map_;
+    std::unordered_map<uint32_t, int32_t> layerToCache_;
+};
+
+template <typename SuiteT>
+class SuiteGuard {
+public:
+    SuiteGuard(const SPBasicSuite* basic, const char* name, int32_t ver)
+        : basic_(basic), name_(name), ver_(ver) {
+        if (basic_) {
+            const void* p = nullptr;
+            if (basic_->AcquireSuite(name_, ver_, &p) == kSPNoError && p) {
+                suite_ = static_cast<const SuiteT*>(p);
+            }
+        }
+    }
+    ~SuiteGuard() {
+        if (basic_ && suite_) {
+            basic_->ReleaseSuite(name_, ver_);
+        }
+    }
+    const SuiteT* get() const { return suite_; }
+    explicit operator bool() const { return suite_ != nullptr; }
+    const SuiteT* operator->() const { return suite_; }
+private:
+    const SPBasicSuite* basic_ = nullptr;
+    const char* name_ = nullptr;
+    int32_t ver_ = 0;
+    const SuiteT* suite_ = nullptr;
+};
+
+static uint32_t GetCurrentEffectLayerID(PF_InData* in_data) {
+    if (!in_data || !in_data->pica_basicP || !in_data->effect_ref) return 0;
+    SuiteGuard<AEGP_PFInterfaceSuite1> pfIf(in_data->pica_basicP, kAEGPPFInterfaceSuite, kAEGPPFInterfaceSuiteVersion1);
+    SuiteGuard<AEGP_LayerSuite8>       layerS(in_data->pica_basicP, kAEGPLayerSuite, kAEGPLayerSuiteVersion8);
+    if (!pfIf || !layerS) return 0;
+    AEGP_LayerH lh = nullptr;
+    if (pfIf->AEGP_GetEffectLayer(in_data->effect_ref, &lh) != A_Err_NONE || !lh) return 0;
+    AEGP_LayerIDVal lid = 0;
+    if (layerS->AEGP_GetLayerID(lh, &lid) != A_Err_NONE) return 0;
+    return static_cast<uint32_t>(lid);
+}
+
+static std::wstring GetPluginDirectoryW() {
+    HMODULE hMod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&EffectMain),
+            &hMod)) {
+        return L"";
+    }
+    wchar_t buf[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(hMod, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring path(buf, n);
+    size_t pos = path.find_last_of(L"\\/");
+    return (pos == std::wstring::npos) ? L"" : path.substr(0, pos);
+}
+
+static bool ReadLangPrefFromFile(const std::wstring& path, bool& outZh) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char buf[32] = {};
+    DWORD br = 0;
+    BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &br, nullptr);
+    CloseHandle(h);
+    if (!ok || br == 0) return false;
+    std::string s(buf, br);
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (s.find("en") != std::string::npos) { outZh = false; return true; }
+    if (s.find("zh") != std::string::npos || s.find("cn") != std::string::npos) { outZh = true; return true; }
+    return false;
+}
+
+static bool ShouldUseChineseUI() {
+    bool zh = false;
+    // 1. Check user override in %LOCALAPPDATA%\Anime3DRelight\language.txt (set by CEP toggle or installer)
+    wchar_t envBuf[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        if (ReadLangPrefFromFile(std::wstring(envBuf, n) + L"\\Anime3DRelight\\language.txt", zh)) {
+            return zh;
+        }
+    }
+    // 2. Check language.txt next to Anime3DRelight.aex
+    std::wstring pdir = GetPluginDirectoryW();
+    if (!pdir.empty()) {
+        if (ReadLangPrefFromFile(pdir + L"\\language.txt", zh)) {
+            return zh;
+        }
+    }
+    // 3. Auto-detect Chinese Windows (CP936 / Simplified Chinese UI)
+    const UINT acp = GetACP();
+    const LANGID lang = GetUserDefaultUILanguage();
+    return (acp == 936 || (lang & 0xFF) == LANG_CHINESE);
+}
+
+// Convert UTF-16 Chinese literal to Windows system ANSI codepage (GBK on Chinese Windows -> ZERO mojibake in AE!)
+static std::string ToAEAnsi(const wchar_t* wstr) {
+    if (!wstr) return "";
+    int needed = WideCharToMultiByte(CP_ACP, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return "";
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_ACP, 0, wstr, -1, &out[0], needed, nullptr, nullptr);
+    return out;
+}
+
+static const char* LocStr(bool zh, const wchar_t* zhW, const char* enA) {
+    if (!zh) return enA;
+    // Persistent pool so AE popup/param pointers stay valid for entire plugin lifetime!
+    static std::mutex sMtx;
+    static std::vector<std::string> sPool;
+    std::lock_guard<std::mutex> lk(sMtx);
+    sPool.push_back(ToAEAnsi(zhW));
+    return sPool.back().c_str();
+}
+
+static inline float Clamp01(float v) {
+    return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+}
+
+static int BpcFromPixelFormat(PF_PixelFormat fmt) {
+    if (fmt == PF_PixelFormat_ARGB128) return 32;
+    if (fmt == PF_PixelFormat_ARGB64)  return 16;
+    return 8;
+}
+
+// Instant 16-sample check (< 0.002 ms) to detect RG-packed 16-bit PNG vs normal grayscale depth video
+static bool DetectDepthRGPacked(const PF_EffectWorld* world, PF_PixelFormat fmt) {
+    if (!world || !world->data || world->width <= 0 || world->height <= 0) return false;
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(world->data);
+    const ptrdiff_t rb = world->rowbytes;
+    const int stepY = std::max(1, world->height / 8);
+    const int stepX = std::max(1, world->width / 8);
+    int rgVotes = 0;
+
+    for (int y = stepY / 2; y < world->height; y += stepY) {
+        const uint8_t* row = base + static_cast<ptrdiff_t>(y) * rb;
+        for (int x = stepX / 2; x < world->width; x += stepX) {
+            float r = 0, g = 0, b = 0;
+            if (fmt == PF_PixelFormat_ARGB128) {
+                const PF_PixelFloat* p = reinterpret_cast<const PF_PixelFloat*>(row) + x;
+                r = p->red; g = p->green; b = p->blue;
+            } else if (fmt == PF_PixelFormat_ARGB64) {
+                const PF_Pixel16* p = reinterpret_cast<const PF_Pixel16*>(row) + x;
+                r = p->red / 32768.0f; g = p->green / 32768.0f; b = p->blue / 32768.0f;
+            } else {
+                const PF_Pixel8* p = reinterpret_cast<const PF_Pixel8*>(row) + x;
+                r = p->red / 255.0f; g = p->green / 255.0f; b = p->blue / 255.0f;
+            }
+            if (std::fabs(r - b) < 0.008f && std::fabs(r - g) > 0.015f) {
+                if (++rgVotes >= 4) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Reads the first active AE 3D Light layer in the parent composition (compatible AE 2021-2026+)
+static bool SampleFirstAE3DLight(
+    PF_InData* in_data,
+    int layerWidth,
+    int layerHeight,
+    RelightParams& rp
+) {
+    if (!in_data->pica_basicP || !in_data->effect_ref) return false;
+
+    SuiteGuard<AEGP_PFInterfaceSuite1> pfIf(in_data->pica_basicP, kAEGPPFInterfaceSuite, kAEGPPFInterfaceSuiteVersion1);
+    SuiteGuard<AEGP_LayerSuite8>       layerS(in_data->pica_basicP, kAEGPLayerSuite, kAEGPLayerSuiteVersion8);
+    SuiteGuard<AEGP_StreamSuite5>      streamS(in_data->pica_basicP, kAEGPStreamSuite, kAEGPStreamSuiteVersion5);
+    SuiteGuard<AEGP_LightSuite2>       lightS(in_data->pica_basicP, kAEGPLightSuite, kAEGPLightSuiteVersion2);
+    if (!pfIf || !layerS || !streamS) return false;
+
+    AEGP_LayerH effectLayer = nullptr;
+    AEGP_CompH compH = nullptr;
+    if (pfIf->AEGP_GetEffectLayer(in_data->effect_ref, &effectLayer) != A_Err_NONE || !effectLayer) return false;
+    if (layerS->AEGP_GetLayerParentComp(effectLayer, &compH) != A_Err_NONE || !compH) return false;
+
+    A_Time compTime = { 0, 1 };
+    if (pfIf->AEGP_ConvertEffectToCompTime(in_data->effect_ref, in_data->current_time, in_data->time_scale, &compTime) != A_Err_NONE) {
+        compTime.value = in_data->current_time;
+        compTime.scale = (in_data->time_scale > 0) ? in_data->time_scale : 1;
+    }
+
+    A_long numLayers = 0;
+    if (layerS->AEGP_GetCompNumLayers(compH, &numLayers) != A_Err_NONE) return false;
+
+    const float aspect = static_cast<float>(layerWidth) / static_cast<float>(std::max(1, layerHeight));
+    const float wF = static_cast<float>(std::max(1, layerWidth));
+    const float hF = static_cast<float>(std::max(1, layerHeight));
+
+    for (A_long i = 0; i < numLayers; ++i) {
+        AEGP_LayerH lh = nullptr;
+        if (layerS->AEGP_GetCompLayerByIndex(compH, i, &lh) != A_Err_NONE || !lh) continue;
+        AEGP_ObjectType objType = AEGP_ObjectType_NONE;
+        if (layerS->AEGP_GetLayerObjectType(lh, &objType) != A_Err_NONE || objType != AEGP_ObjectType_LIGHT) continue;
+
+        A_Boolean active = FALSE;
+        if (layerS->AEGP_IsVideoActive(lh, AEGP_LTimeMode_CompTime, &compTime, &active) != A_Err_NONE || !active) continue;
+
+        AEGP_StreamVal2 posVal = {};
+        if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_POSITION, AEGP_LTimeMode_CompTime, &compTime, FALSE, &posVal, nullptr) == A_Err_NONE) {
+            float nx = (static_cast<float>(posVal.three_d.x) / wF) * 2.0f - 1.0f;
+            float ny = 1.0f - (static_cast<float>(posVal.three_d.y) / hF) * 2.0f;
+            float nz = -static_cast<float>(posVal.three_d.z) / (hF * 0.65f);
+            rp.lightPos[0] = nx * aspect;
+            rp.lightPos[1] = ny;
+            rp.lightPos[2] = std::max(-0.5f, std::min(2.2f, nz));
+        }
+
+        AEGP_StreamVal2 colVal = {};
+        if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_COLOR, AEGP_LTimeMode_CompTime, &compTime, FALSE, &colVal, nullptr) == A_Err_NONE) {
+            rp.lightColor[0] = static_cast<float>(colVal.color.redF);
+            rp.lightColor[1] = static_cast<float>(colVal.color.greenF);
+            rp.lightColor[2] = static_cast<float>(colVal.color.blueF);
+        }
+
+        AEGP_StreamVal2 intVal = {};
+        if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_INTENSITY, AEGP_LTimeMode_CompTime, &compTime, FALSE, &intVal, nullptr) == A_Err_NONE) {
+            rp.lightIntensity = std::max(0.0f, static_cast<float>(intVal.one_d) * 0.024f);
+        }
+
+        if (lightS) {
+            AEGP_LightType ltype = AEGP_LightType_POINT;
+            if (lightS->AEGP_GetLightType(lh, &ltype) == A_Err_NONE && ltype == AEGP_LightType_SPOT) {
+                if (rp.lightType == 0) rp.lightType = 1;
+                AEGP_StreamVal2 coneVal = {};
+                if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_ANGLE, AEGP_LTimeMode_CompTime, &compTime, FALSE, &coneVal, nullptr) == A_Err_NONE) {
+                    rp.spotAngleRad = std::max(5.0f, std::min(160.0f, static_cast<float>(coneVal.one_d) * 0.5f)) * kDeg2Rad;
+                }
+                AEGP_StreamVal2 feathVal = {};
+                if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_FEATHER, AEGP_LTimeMode_CompTime, &compTime, FALSE, &feathVal, nullptr) == A_Err_NONE) {
+                    rp.spotSoftness = Clamp01(static_cast<float>(feathVal.one_d) * 0.01f);
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static PF_Err About(PF_InData* in_data, PF_OutData* out_data) {
+    PF_SPRINTF(out_data->return_msg, "%s v%d.%d\r\r%s", A3DR_NAME, MAJOR_VERSION, MINOR_VERSION, A3DR_DESCRIPTION);
+    return PF_Err_NONE;
+}
+
+static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data) {
+    out_data->my_version = PF_VERSION(MAJOR_VERSION, MINOR_VERSION, BUG_VERSION, STAGE_VERSION, BUILD_VERSION);
+    out_data->out_flags  = A3DR_OUT_FLAGS;
+    out_data->out_flags2 = A3DR_OUT_FLAGS2;
+
+    D3D11Relighter::Instance().SetPluginDirectory(GetPluginDirectoryW());
+    return PF_Err_NONE;
+}
+
+static PF_Err GlobalSetdown() {
+    DepthCacheStore::Instance().Clear();
+    D3D11Relighter::Instance().Shutdown();
+    return PF_Err_NONE;
+}
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
+    PF_Err err = PF_Err_NONE;
+    PF_ParamDef def;
+    const bool zh = ShouldUseChineseUI();
+    auto L = [&](const wchar_t* zhW, const char* enA) -> const char* {
+        return LocStr(zh, zhW, enA);
+    };
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(L(L"输出视图", "View"), 5, 1,
+                 L(L"最终画面|光照通道|深度图|法线图|3D 网格", "Final|Light Pass|Depth|Normal|3D Mesh"),
+                 ID_VIEW);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(L(L"打光模式", "Mode"), 4, 1,
+                 L(L"点光源|聚光灯|条纹光影|图层投影", "Point|Spot|Stripe|Layer Projection"),
+                 ID_MODE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_LAYER(L(L"深度图层", "Depth Layer"), PF_LayerDefault_NONE, ID_DEPTH_LAYER);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_LAYER(L(L"投影图层", "Projection Layer"), PF_LayerDefault_NONE, ID_PROJ_LAYER);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"联动 AE 3D 灯光", "Use AE 3D Lights"), FALSE, PF_ParamFlag_NONE, ID_USE_AE_LIGHTS);
+
+    // ---- Light Group (expanded by default) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPICX(L(L"光源", "Light"), PF_ParamFlag_NONE, ID_LIGHT_GROUP_START);
+
+    AEFX_CLR_STRUCT(def);
+    def.param_type = PF_Param_POINT_3D;
+    PF_STRCPY(def.name, L(L"3D 位置", "Position (3D)"));
+    def.u.point3d_d.x_value = def.u.point3d_d.x_dephault = 45.0;
+    def.u.point3d_d.y_value = def.u.point3d_d.y_dephault = 55.0;
+    def.u.point3d_d.z_value = def.u.point3d_d.z_dephault = 23.4;
+    def.uu.id = ID_LIGHT_POS_3D;
+    if ((err = PF_ADD_PARAM(in_data, -1, &def)) != PF_Err_NONE) return err;
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_COLOR(L(L"灯光颜色", "Color"), 136, 204, 255, ID_LIGHT_COLOR);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"亮度", "Intensity"), 0.0f, 800.0f, 0.0f, 500.0f, 255.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT_INTENSITY);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"衰减范围", "Falloff"), 0.0f, 1000.0f, 0.0f, 600.0f, 360.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT_FALLOFF);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"角度 / 缩放", "Angle / Scale"), 5.0f, 300.0f, 10.0f, 180.0f, 52.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_ANGLE_SCALE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(ID_LIGHT_GROUP_END);
+
+    // ---- Look Group (expanded by default) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPICX(L(L"画面与辉光", "Look"), PF_ParamFlag_NONE, ID_LOOK_GROUP_START);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"3D 立体厚度", "3D Depth"), 0.0f, 200.0f, 0.0f, 140.0f, 58.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_RELIEF_DEPTH);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"阴影强度", "Shadow"), 0.0f, 100.0f, 0.0f, 100.0f, 92.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_SHADOW_STRENGTH);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"暗部留白", "Ambient"), 0.0f, 100.0f, 0.0f, 60.0f, 8.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_AMBIENT);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"光学辉光", "Glow"), 0.0f, 300.0f, 0.0f, 200.0f, 105.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_GLOW);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(ID_LOOK_GROUP_END);
+
+    // ---- Advanced Group (collapsed by default) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPICX(L(L"高级", "Advanced"), PF_ParamFlag_START_COLLAPSED, ID_ADV_GROUP_START);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"深度平滑", "Depth Smooth"), 0.0f, 100.0f, 0.0f, 100.0f, 78.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_DEPTH_SMOOTH);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"光影柔化", "Light Blur"), 0.0f, 100.0f, 0.0f, 100.0f, 52.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT_BLUR);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"阴影柔化", "Shadow Softness"), 0.0f, 100.0f, 0.0f, 100.0f, 38.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_SHADOW_SOFTNESS);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"明暗对比", "Contrast"), 50.0f, 300.0f, 60.0f, 220.0f, 132.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT_CONTRAST);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"色调染色", "Color Tint"), 0.0f, 100.0f, 0.0f, 100.0f, 68.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_COLOR_TINT);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"边缘逆光", "Rim Light"), 0.0f, 150.0f, 0.0f, 100.0f, 35.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_RIM_LIGHT);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"条纹密度", "Stripe Density"), 1.0f, 24.0f, 1.0f, 18.0f, 5.5f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_STRIPE_DENSITY);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_ANGLE(L(L"图案角度", "Pattern Angle"), -24.0, ID_PATTERN_ANGLE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"发光核心", "Source Orb"), TRUE, PF_ParamFlag_NONE, ID_SOURCE_ORB);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"3D 网格偏航", "Mesh Yaw"), -180.0f, 180.0f, -75.0f, 75.0f, 22.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_MESH_YAW);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"3D 网格俯仰", "Mesh Pitch"), -80.0f, 80.0f, -55.0f, 55.0f, -12.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_MESH_PITCH);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"深度缓存 ID", "Depth Cache ID"), 0.0f, 2000000000.0f, 0.0f, 1000000.0f, 0.0f,
+                         PF_Precision_INTEGER, PF_ValueDisplayFlag_NONE, PF_ParamFlag_CANNOT_TIME_VARY, ID_DEPTH_CACHE_ID);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(ID_ADV_GROUP_END);
+
+    out_data->num_params = A3DR_NUM_PARAMS;
+    return err;
+}
+
+static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extra) {
+    PF_Err err = PF_Err_NONE;
+
+    PF_RenderRequest req = extra->input->output_request;
+    req.channel_mask = PF_ChannelMask_ARGB;
+    req.preserve_rgb_of_zero_alpha = TRUE;
+
+    PF_CheckoutResult in_res;
+    AEFX_CLR_STRUCT(in_res);
+    ERR(extra->cb->checkout_layer(
+        in_data->effect_ref, A3DR_INPUT, A3DR_INPUT, &req,
+        in_data->current_time, in_data->time_step, in_data->time_scale, &in_res
+    ));
+    if (!err) {
+        UnionLRect(&in_res.result_rect, &extra->output->result_rect);
+        UnionLRect(&in_res.max_result_rect, &extra->output->max_result_rect);
+    }
+
+    if (!err) {
+        PF_RenderRequest depth_req = req;
+        PF_CheckoutResult depth_res;
+        AEFX_CLR_STRUCT(depth_res);
+        extra->cb->checkout_layer(
+            in_data->effect_ref, A3DR_DEPTH_LAYER, A3DR_DEPTH_LAYER, &depth_req,
+            in_data->current_time, in_data->time_step, in_data->time_scale, &depth_res
+        );
+    }
+
+    if (!err) {
+        PF_ParamDef mode_p;
+        AEFX_CLR_STRUCT(mode_p);
+        if (PF_CHECKOUT_PARAM(in_data, A3DR_MODE, in_data->current_time, in_data->time_step, in_data->time_scale, &mode_p) == PF_Err_NONE) {
+            if (mode_p.u.pd.value == 4) {
+                PF_RenderRequest proj_req = req;
+                PF_CheckoutResult proj_res;
+                AEFX_CLR_STRUCT(proj_res);
+                extra->cb->checkout_layer(
+                    in_data->effect_ref, A3DR_PROJ_LAYER, A3DR_PROJ_LAYER, &proj_req,
+                    in_data->current_time, in_data->time_step, in_data->time_scale, &proj_res
+                );
+            }
+        }
+    }
+
+    return err;
+}
+
+static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRenderExtra* extra) {
+    PF_Err err = PF_Err_NONE;
+
+    PF_EffectWorld* input_world  = nullptr;
+    PF_EffectWorld* output_world = nullptr;
+    PF_EffectWorld* depth_world  = nullptr;
+    PF_EffectWorld* proj_world   = nullptr;
+
+    bool checkedInInput = false;
+    bool checkedInDepth = false;
+    bool checkedInProj  = false;
+
+    ERR(extra->cb->checkout_layer_pixels(in_data->effect_ref, A3DR_INPUT, &input_world));
+    if (!err && input_world) checkedInInput = true;
+    ERR(extra->cb->checkout_output(in_data->effect_ref, &output_world));
+
+    struct ParamHolder {
+        PF_InData* in_data = nullptr;
+        PF_ParamDef def = {};
+        bool active = false;
+        PF_Err Checkout(PF_InData* id, PF_ParamIndex idx) {
+            in_data = id;
+            AEFX_CLR_STRUCT(def);
+            PF_Err e = PF_CHECKOUT_PARAM(id, idx, id->current_time, id->time_step, id->time_scale, &def);
+            active = (e == PF_Err_NONE);
+            return e;
+        }
+        ~ParamHolder() {
+            if (active && in_data) PF_CHECKIN_PARAM(in_data, &def);
+        }
+    };
+
+    ParamHolder pView, pMode, pUseAELights;
+    ParamHolder pPos3D, pColor, pIntensity, pFalloff, pAngleScale;
+    ParamHolder pRelief, pShadow, pAmbient, pGlow;
+    ParamHolder pDepthSmooth, pLightBlur, pShadowSoft, pContrast, pTint, pRim;
+    ParamHolder pStripeDensity, pPatternAngle, pSourceOrb, pMeshYaw, pMeshPitch, pDepthCacheId;
+
+    if (!err) {
+        ERR(pView.Checkout(in_data, A3DR_VIEW));
+        ERR(pMode.Checkout(in_data, A3DR_MODE));
+        ERR(pUseAELights.Checkout(in_data, A3DR_USE_AE_LIGHTS));
+        ERR(pPos3D.Checkout(in_data, A3DR_LIGHT_POS_3D));
+        ERR(pColor.Checkout(in_data, A3DR_LIGHT_COLOR));
+        ERR(pIntensity.Checkout(in_data, A3DR_LIGHT_INTENSITY));
+        ERR(pFalloff.Checkout(in_data, A3DR_LIGHT_FALLOFF));
+        ERR(pAngleScale.Checkout(in_data, A3DR_ANGLE_SCALE));
+        ERR(pRelief.Checkout(in_data, A3DR_RELIEF_DEPTH));
+        ERR(pShadow.Checkout(in_data, A3DR_SHADOW_STRENGTH));
+        ERR(pAmbient.Checkout(in_data, A3DR_AMBIENT));
+        ERR(pGlow.Checkout(in_data, A3DR_GLOW));
+        ERR(pDepthSmooth.Checkout(in_data, A3DR_DEPTH_SMOOTH));
+        ERR(pLightBlur.Checkout(in_data, A3DR_LIGHT_BLUR));
+        ERR(pShadowSoft.Checkout(in_data, A3DR_SHADOW_SOFTNESS));
+        ERR(pContrast.Checkout(in_data, A3DR_LIGHT_CONTRAST));
+        ERR(pTint.Checkout(in_data, A3DR_COLOR_TINT));
+        ERR(pRim.Checkout(in_data, A3DR_RIM_LIGHT));
+        ERR(pStripeDensity.Checkout(in_data, A3DR_STRIPE_DENSITY));
+        ERR(pPatternAngle.Checkout(in_data, A3DR_PATTERN_ANGLE));
+        ERR(pSourceOrb.Checkout(in_data, A3DR_SOURCE_ORB));
+        ERR(pMeshYaw.Checkout(in_data, A3DR_MESH_YAW));
+        ERR(pMeshPitch.Checkout(in_data, A3DR_MESH_PITCH));
+        ERR(pDepthCacheId.Checkout(in_data, A3DR_DEPTH_CACHE_ID));
+    }
+
+    if (!err) {
+        if (extra->cb->checkout_layer_pixels(in_data->effect_ref, A3DR_DEPTH_LAYER, &depth_world) == PF_Err_NONE && depth_world) {
+            checkedInDepth = true;
+        }
+    }
+
+    if (!err && pMode.def.u.pd.value == 4) {
+        if (extra->cb->checkout_layer_pixels(in_data->effect_ref, A3DR_PROJ_LAYER, &proj_world) == PF_Err_NONE && proj_world) {
+            checkedInProj = true;
+        }
+    }
+
+    if (!err && input_world && output_world && input_world->width > 0 && input_world->height > 0 && output_world->width > 0 && output_world->height > 0) {
+        SuiteGuard<PF_WorldSuite2> ws(in_data->pica_basicP, kPFWorldSuite, kPFWorldSuiteVersion2);
+        PF_PixelFormat inFmt  = PF_PixelFormat_ARGB32;
+        PF_PixelFormat outFmt = PF_PixelFormat_ARGB32;
+        PF_PixelFormat depFmt = PF_PixelFormat_ARGB32;
+        PF_PixelFormat prjFmt = PF_PixelFormat_ARGB32;
+        if (ws) {
+            ws->PF_GetPixelFormat(input_world, &inFmt);
+            ws->PF_GetPixelFormat(output_world, &outFmt);
+            if (depth_world) ws->PF_GetPixelFormat(depth_world, &depFmt);
+            if (proj_world)  ws->PF_GetPixelFormat(proj_world, &prjFmt);
+        }
+
+        const int w = input_world->width;
+        const int h = input_world->height;
+        const float aspect = static_cast<float>(w) / static_cast<float>(h);
+
+        RelightParams rp;
+        rp.viewMode  = std::max(0, std::min(4, static_cast<int32_t>(pView.def.u.pd.value - 1)));
+        rp.lightType = std::max(0, std::min(3, static_cast<int32_t>(pMode.def.u.pd.value - 1)));
+
+        // AE PF_Param_POINT_3D values are ALREADY downsampled to match (w, h) in SmartRender!
+        // Positive +Z = in front of character toward camera (matches Web Studio Z: +0.36 -> +1.5); negative -Z = behind character!
+        const float wF = static_cast<float>(std::max(1, w));
+        const float hF = static_cast<float>(std::max(1, h));
+        float nx = (static_cast<float>(pPos3D.def.u.point3d_d.x_value) / wF) * 2.0f - 1.0f;
+        float ny = 1.0f - (static_cast<float>(pPos3D.def.u.point3d_d.y_value) / hF) * 2.0f;
+        float nz = static_cast<float>(pPos3D.def.u.point3d_d.z_value) / (hF * 0.65f);
+        rp.lightPos[0] = nx * aspect;
+        rp.lightPos[1] = ny;
+        rp.lightPos[2] = std::max(-0.6f, std::min(2.5f, nz));
+
+        // Full-res dimensions still needed for AEGP 3D Light world coordinates (which are always comp full-res!)
+        const float dsX = (in_data->downsample_x.den > 0) ? (static_cast<float>(in_data->downsample_x.num) / static_cast<float>(in_data->downsample_x.den)) : 1.0f;
+        const float dsY = (in_data->downsample_y.den > 0) ? (static_cast<float>(in_data->downsample_y.num) / static_cast<float>(in_data->downsample_y.den)) : 1.0f;
+        const float fullW = wF / std::max(0.01f, dsX);
+        const float fullH = hF / std::max(0.01f, dsY);
+
+        rp.lightColor[0] = static_cast<float>(pColor.def.u.cd.value.red)   / 255.0f;
+        rp.lightColor[1] = static_cast<float>(pColor.def.u.cd.value.green) / 255.0f;
+        rp.lightColor[2] = static_cast<float>(pColor.def.u.cd.value.blue)  / 255.0f;
+
+        rp.lightIntensity = static_cast<float>(pIntensity.def.u.fs_d.value) * 0.01f;
+        rp.lightFalloff   = static_cast<float>(pFalloff.def.u.fs_d.value)   * 0.01f;
+
+        const float angleScaleVal = static_cast<float>(pAngleScale.def.u.fs_d.value);
+        rp.spotAngleRad   = std::max(6.0f, std::min(150.0f, angleScaleVal)) * 0.5f * kDeg2Rad;
+        rp.spotSoftness   = 0.45f;
+        rp.stripeWidth    = Clamp01(angleScaleVal * 0.008f);
+        rp.goboScale      = std::max(0.15f, angleScaleVal * 0.012f);
+
+        rp.reliefScale    = static_cast<float>(pRelief.def.u.fs_d.value) * 0.01f;
+        rp.shadowStrength = static_cast<float>(pShadow.def.u.fs_d.value) * 0.01f;
+        rp.ambientBase    = static_cast<float>(pAmbient.def.u.fs_d.value) * 0.01f;
+        rp.glowIntensity  = static_cast<float>(pGlow.def.u.fs_d.value) * 0.01f;
+
+        rp.depthSmooth    = static_cast<float>(pDepthSmooth.def.u.fs_d.value) * 0.01f;
+        rp.lightBlur      = static_cast<float>(pLightBlur.def.u.fs_d.value) * 0.01f;
+        rp.shadowSoftness = static_cast<float>(pShadowSoft.def.u.fs_d.value) * 0.01f;
+        rp.lightContrast  = static_cast<float>(pContrast.def.u.fs_d.value) * 0.01f;
+        rp.tintStrength   = static_cast<float>(pTint.def.u.fs_d.value) * 0.01f;
+        rp.rimStrength    = static_cast<float>(pRim.def.u.fs_d.value) * 0.01f;
+
+        rp.stripeFreq     = static_cast<float>(pStripeDensity.def.u.fs_d.value);
+        const float patDeg = static_cast<float>(pPatternAngle.def.u.ad.value) / 65536.0f;
+        rp.stripeAngleRad = patDeg * kDeg2Rad;
+        rp.goboAngleRad   = patDeg * kDeg2Rad;
+        rp.showSourceOrb  = (pSourceOrb.def.u.bd.value != 0);
+        rp.meshYawDeg     = static_cast<float>(pMeshYaw.def.u.fs_d.value);
+        rp.meshPitchDeg   = static_cast<float>(pMeshPitch.def.u.fs_d.value);
+
+        if (pUseAELights.def.u.bd.value != 0) {
+            SampleFirstAE3DLight(in_data, static_cast<int>(fullW), static_cast<int>(fullH), rp);
+        }
+
+        AEBufferView inView = { input_world->data, w, h, input_world->rowbytes, BpcFromPixelFormat(inFmt) };
+        AEBufferView depView = {};
+        AEBufferView prjView = {};
+
+        // Priority 1: Manual AE Depth Layer (if user picked one explicitly)
+        // Priority 2: Built-in 16-bit .a3d Depth Cache (ZERO AE Depth Layer needed!)
+        std::shared_ptr<DepthCacheEntry> cachedDepth;
+        bool hasDepth = (depth_world != nullptr && depth_world->width > 0 && depth_world->height > 0 && depth_world->data != nullptr);
+        if (hasDepth) {
+            depView = { depth_world->data, depth_world->width, depth_world->height, depth_world->rowbytes, BpcFromPixelFormat(depFmt) };
+            rp.depthMode = DetectDepthRGPacked(depth_world, depFmt) ? 1 : 0;
+        } else {
+            const uint32_t layerId = GetCurrentEffectLayerID(in_data);
+            int32_t cacheId = static_cast<int32_t>(std::llround(pDepthCacheId.def.u.fs_d.value));
+            if (cacheId > 0) {
+                DepthCacheStore::Instance().RememberLayerCache(layerId, cacheId);
+            } else {
+                // Survive AE "Reset" button! Recover the AI depth cache bound to this layer automatically.
+                cacheId = DepthCacheStore::Instance().RecallLayerCache(layerId);
+            }
+            if (cacheId > 0) {
+                cachedDepth = DepthCacheStore::Instance().Get(cacheId);
+                if (cachedDepth && cachedDepth->frameCount > 0) {
+                    const double layerTimeSec = (in_data->time_scale > 0)
+                        ? (static_cast<double>(in_data->current_time) / static_cast<double>(in_data->time_scale))
+                        : 0.0;
+                    int64_t fIdx = static_cast<int64_t>(std::llround((layerTimeSec - static_cast<double>(cachedDepth->startSec)) * static_cast<double>(cachedDepth->fps)));
+                    fIdx = std::max<int64_t>(0, std::min<int64_t>(static_cast<int64_t>(cachedDepth->frameCount) - 1, fIdx));
+                    const uint16_t* framePtr = cachedDepth->pixels.data() + static_cast<size_t>(fIdx) * cachedDepth->width * cachedDepth->height;
+                    depView = {
+                        framePtr,
+                        static_cast<int>(cachedDepth->width),
+                        static_cast<int>(cachedDepth->height),
+                        static_cast<ptrdiff_t>(cachedDepth->width) * 2,
+                        116 // Native DXGI_FORMAT_R16_UNORM!
+                    };
+                    hasDepth = true;
+                    rp.depthMode = 2;
+                }
+            }
+        }
+        rp.hasDepth = hasDepth;
+
+        const bool hasProj = (proj_world != nullptr && proj_world->width > 0 && proj_world->height > 0 && proj_world->data != nullptr);
+        rp.hasProjection = hasProj;
+        if (hasProj) {
+            prjView = { proj_world->data, proj_world->width, proj_world->height, proj_world->rowbytes, BpcFromPixelFormat(prjFmt) };
+        }
+
+        AEOutBufferView outView = {
+            output_world->data,
+            output_world->width,
+            output_world->height,
+            output_world->rowbytes,
+            BpcFromPixelFormat(outFmt),
+            -in_data->output_origin_x,
+            -in_data->output_origin_y
+        };
+
+        std::string gpuErr;
+        bool ok = D3D11Relighter::Instance().RenderNative(
+            inView,
+            hasDepth ? &depView : nullptr,
+            hasProj  ? &prjView : nullptr,
+            rp,
+            outView,
+            &gpuErr
+        );
+
+        if (!ok) {
+            PF_COPY(input_world, output_world, nullptr, nullptr);
+        }
+    }
+
+    if (checkedInProj)  extra->cb->checkin_layer_pixels(in_data->effect_ref, A3DR_PROJ_LAYER);
+    if (checkedInDepth) extra->cb->checkin_layer_pixels(in_data->effect_ref, A3DR_DEPTH_LAYER);
+    if (checkedInInput) extra->cb->checkin_layer_pixels(in_data->effect_ref, A3DR_INPUT);
+
+    return err;
+}
+
+} // namespace
+
+extern "C" DllExport PF_Err PluginDataEntryFunction(
+    PF_PluginDataPtr inPtr,
+    PF_PluginDataCB inPluginDataCallBackPtr,
+    SPBasicSuite* inSPBasicSuitePtr,
+    const char* inHostName,
+    const char* inHostVersion
+) {
+    PF_Err result = PF_Err_INVALID_CALLBACK;
+    result = PF_REGISTER_EFFECT(
+        inPtr,
+        inPluginDataCallBackPtr,
+        A3DR_NAME,
+        A3DR_MATCH_NAME,
+        A3DR_CATEGORY,
+        AE_RESERVED_INFO
+    );
+    return result;
+}
+
+extern "C" DllExport PF_Err EffectMain(
+    PF_Cmd cmd,
+    PF_InData* in_data,
+    PF_OutData* out_data,
+    PF_ParamDef* params[],
+    PF_LayerDef* output,
+    void* extra
+) {
+    PF_Err err = PF_Err_NONE;
+    try {
+        switch (cmd) {
+            case PF_Cmd_ABOUT:
+                err = About(in_data, out_data);
+                break;
+            case PF_Cmd_GLOBAL_SETUP:
+                err = GlobalSetup(in_data, out_data);
+                break;
+            case PF_Cmd_GLOBAL_SETDOWN:
+                err = GlobalSetdown();
+                break;
+            case PF_Cmd_PARAMS_SETUP:
+                err = ParamsSetup(in_data, out_data);
+                break;
+            case PF_Cmd_SMART_PRE_RENDER:
+                err = PreRender(in_data, out_data, reinterpret_cast<PF_PreRenderExtra*>(extra));
+                break;
+            case PF_Cmd_SMART_RENDER:
+                err = SmartRender(in_data, out_data, reinterpret_cast<PF_SmartRenderExtra*>(extra));
+                break;
+            default:
+                break;
+        }
+    } catch (PF_Err& thrown_err) {
+        err = thrown_err;
+    } catch (...) {
+        err = PF_Err_INTERNAL_STRUCT_DAMAGED;
+    }
+    return err;
+}

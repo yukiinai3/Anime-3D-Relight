@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "anime-3d-relight": {
+      "command": "node",
+      "args": [
+        "/path/to/Anime-3D-Relight/mcp/server.mjs"
+      ]
+    }
+  }
+}

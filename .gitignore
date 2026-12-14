@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+outputs/
+Anime3DRelight_Renders/
+ae-plugin/build/
+ae-plugin/EmbeddedShader.h
+*.aex
+*.o
+*.res
+*.rrc
+*.rr
+
+# Local runtime caches & temp exports
+.model_cache/
+.video_cache/
+.export_tmp/
+.server-port
+assets/raw/
+*.a3d
+*.mp4
+*.mov
+*.log
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

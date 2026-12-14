@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anime 3D Relight Studio — AE 插件算法原型 Demo</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-title">ANIME 3D RELIGHT</span>
+        <span class="brand-badge">AE Plugin Prototype · WebGL2 + ONNX Depth Anything V2</span>
+      </div>
+
+      <div class="view-tabs" id="viewTabs">
+        <button class="tab-btn active" data-view="final">最终效果 Final</button>
+        <button class="tab-btn" data-view="split">对比 Split</button>
+        <button class="tab-btn" data-view="lightpass">3D 光照通道</button>
+        <button class="tab-btn" data-view="depth">深度图 FP16</button>
+        <button class="tab-btn" data-view="normal">法线图 Normal</button>
+        <button class="tab-btn" data-view="mesh3d">3D 曲面网格</button>
+      </div>
+
+      <div class="top-actions">
+        <button class="action-btn" id="btnAnimate" title="切换灯光自动动画">
+          <span class="icon">▶</span> 自动运镜动画
+        </button>
+        <label class="action-btn primary" for="fileUpload" title="上传任意动漫图片或 MP4/MOV 视频，自动调用 DirectML GPU 深度推理">
+          <span>＋ 导入图片 / 视频 (GPU 深度)</span>
+        </label>
+        <input type="file" id="fileUpload" accept="image/*,video/*" hidden />
+        <button class="action-btn" id="btnExport" title="保存当前渲染帧为 PNG">导出 PNG</button>
+        <button class="action-btn hidden" id="btnExportMp4" title="将当前 3D 打光视频导出为 H.264 MP4（保留原音频）">导出 MP4</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Left: Presets & Quick Shots -->
+      <aside class="sidebar-left">
+        <div class="panel-section">
+          <div class="section-header">视频同款预设 (One-Click Shots)</div>
+          <div class="preset-grid" id="presetGrid">
+            <button class="preset-card active" data-preset="lollipop">
+              <div class="preset-thumb" style="background-image:url('/presets/preset_lollipop.jpg')"></div>
+              <div class="preset-meta">
+                <div class="preset-name">1. 灯光打光</div>
+                <div class="preset-desc">3D 点光源 + 手指投影 + Optical Glow</div>
+              </div>
+            </button>
+            <button class="preset-card" data-preset="loveme">
+              <div class="preset-thumb" style="background-image:url('/presets/preset_hand_face.jpg')"></div>
+              <div class="preset-meta">
+                <div class="preset-name">2. 文字投影</div>
+                <div class="preset-desc">Gobo 曲面文字投射 + 手指遮挡阴影</div>
+              </div>
+            </button>
+            <button class="preset-card" data-preset="stripes">
+              <div class="preset-thumb" style="background-image:url('/presets/preset_profile.jpg')"></div>
+              <div class="preset-meta">
+                <div class="preset-name">3. 条纹光影闪过</div>
+                <div class="preset-desc">百叶窗光束随下颌/鼻梁 3D 弯曲</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-header">操作提示</div>
+          <ul class="tips-list">
+            <li><strong>左键拖拽画面</strong>：实时移动 3D 灯光 X/Y 位置</li>
+            <li><strong>鼠标滚轮</strong>：推近/拉远灯光 Z 轴深度（贴近嘴部或拉远）</li>
+            <li><strong>对比模式</strong>：拖动中央分割线查看原图 vs 3D 打光</li>
+            <li><strong>3D 曲面网格</strong>：左键旋转查看深度置换网格（替代 Blender）</li>
+            <li><strong>拖入图片/视频</strong>：任意动漫图或 MP4 拖进画布，DirectML GPU 自动算深度</li>
+          </ul>
+        </div>
+
+        <div class="panel-section status-box">
+          <div class="section-header">实时管线状态</div>
+          <div class="status-row"><span>渲染引擎</span><strong id="statRenderer">WebGL2 FP16</strong></div>
+          <div class="status-row"><span>深度精度</span><strong id="statDepth">16-bit (65536级)</strong></div>
+          <div class="status-row"><span>AI 深度模型</span><strong id="statModel">Depth Anything V2 Small</strong></div>
+          <div class="status-row"><span>帧率 / 延迟</span><strong id="statFps">-- FPS</strong></div>
+        </div>
+      </aside>
+
+      <!-- Center: Interactive Viewport -->
+      <main class="viewport-wrap" id="viewportWrap">
+        <canvas id="glCanvas"></canvas>
+
+        <!-- Light Gizmo Overlay (2D projection of 3D light handle) -->
+        <div class="light-gizmo" id="lightGizmo" title="拖拽移动光源位置，滚轮调 Z 深度">
+          <div class="gizmo-core"></div>
+          <div class="gizmo-ring"></div>
+          <div class="gizmo-label" id="gizmoLabel">LIGHT Z: 0.32</div>
+        </div>
+
+        <!-- Split compare handle -->
+        <div class="split-divider hidden" id="splitDivider">
+          <div class="split-knob">⇆</div>
+        </div>
+
+        <!-- Drag & drop overlay -->
+        <div class="drop-overlay hidden" id="dropOverlay">
+          <div class="drop-card">释放图片或视频 (.mp4/.mov) → DirectML GPU 自动生成 3D 深度</div>
+        </div>
+
+        <!-- AI Inference loading overlay -->
+        <div class="loading-overlay hidden" id="loadingOverlay">
+          <div class="spinner"></div>
+          <div class="loading-text" id="loadingText">正在运行 DirectML GPU 深度推理...</div>
+          <div class="progress-wrap hidden" id="progressWrap">
+            <div class="progress-bar" id="progressBar"></div>
+          </div>
+        </div>
+
+        <!-- Video playback bar (only visible when a video clip is loaded) -->
+        <div class="video-bar hidden" id="videoBar">
+          <button type="button" class="vid-btn" id="btnVideoPlay">⏸</button>
+          <input type="range" id="videoScrub" class="vid-scrub" min="0" max="0" step="1" value="0" />
+          <span class="vid-info" id="videoInfo">1 / 1 · 24 FPS</span>
+          <button type="button" class="vid-export-btn" id="btnBarExportMp4">导出 MP4</button>
+        </div>
+
+        <div class="viewport-hud" id="viewportHud">
+          拖拽画布移动 3D 光源 · 滚轮调节光源 Z 深度
+        </div>
+      </main>
+
+      <!-- Right: AE Effect Controls Style Inspector -->
+      <aside class="sidebar-right">
+        <div class="inspector-scroll">
+          <!-- 1. Light Source -->
+          <div class="ctrl-group">
+            <div class="ctrl-title">1. 3D 光源设置 (Light Source)</div>
+            <div class="seg-control" id="lightTypeSeg">
+              <button class="seg-btn active" data-val="0">点光 Point</button>
+              <button class="seg-btn" data-val="1">聚光 Spot</button>
+              <button class="seg-btn" data-val="2">条纹 Stripe</button>
+              <button class="seg-btn" data-val="3">文字 Gobo</button>
+            </div>
+
+            <div class="slider-row">
+              <label>灯光 Z 深度 <span id="valLightZ">0.34</span></label>
+              <input type="range" id="lightZ" min="-0.3" max="1.6" step="0.01" value="0.34" />
+            </div>
+            <div class="slider-row">
+              <label>光照强度 Intensity <span id="valIntensity">2.40</span></label>
+              <input type="range" id="lightIntensity" min="0.2" max="6.0" step="0.05" value="2.4" />
+            </div>
+            <div class="slider-row">
+              <label>距离衰减 Falloff <span id="valFalloff">3.80</span></label>
+              <input type="range" id="lightFalloff" min="0.1" max="12.0" step="0.1" value="3.8" />
+            </div>
+
+            <!-- Spot / Stripe / Gobo conditional controls -->
+            <div class="conditional-block hidden" id="spotControls">
+              <div class="slider-row">
+                <label>聚光张角 Angle <span id="valSpotAngle">28°</span></label>
+                <input type="range" id="spotAngle" min="5" max="75" step="1" value="28" />
+              </div>
+              <div class="slider-row">
+                <label>聚光羽化 Softness <span id="valSpotSoft">0.45</span></label>
+                <input type="range" id="spotSoftness" min="0.02" max="1.0" step="0.01" value="0.45" />
+              </div>
+            </div>
+
+            <div class="conditional-block hidden" id="stripeControls">
+              <div class="slider-row">
+                <label>条纹密度 Count <span id="valStripeFreq">5.5</span></label>
+                <input type="range" id="stripeFreq" min="1.0" max="18.0" step="0.1" value="5.5" />
+              </div>
+              <div class="slider-row">
+                <label>条纹角度 Angle <span id="valStripeAngle">-24°</span></label>
+                <input type="range" id="stripeAngle" min="-90" max="90" step="1" value="-24" />
+              </div>
+              <div class="slider-row">
+                <label>条纹宽度 / 柔边 <span id="valStripeWidth">0.42</span></label>
+                <input type="range" id="stripeWidth" min="0.05" max="0.9" step="0.01" value="0.42" />
+              </div>
+            </div>
+
+            <div class="conditional-block hidden" id="goboControls">
+              <div class="text-row">
+                <label>3D 投影文字 (Gobo Text)</label>
+                <input type="text" id="goboText" value="LOVE ME SAY YOU LOVE ME" />
+              </div>
+              <div class="slider-row">
+                <label>文字缩放 Scale <span id="valGoboScale">1.15</span></label>
+                <input type="range" id="goboScale" min="0.4" max="3.0" step="0.05" value="1.15" />
+              </div>
+              <div class="slider-row">
+                <label>投影旋转 Rotate <span id="valGoboAngle">-18°</span></label>
+                <input type="range" id="goboAngle" min="-60" max="60" step="1" value="-18" />
+              </div>
+            </div>
+
+            <div class="color-picker-block">
+              <div class="color-row">
+                <label>灯光主色 Light Color</label>
+                <div class="color-right">
+                  <span class="color-preview" id="colorPreview"></span>
+                  <input type="text" id="lightColorHex" class="hex-input" value="#88ccff" maxlength="7" spellcheck="false" />
+                  <input type="color" id="lightColor" value="#88ccff" title="系统取色器" />
+                </div>
+              </div>
+              <div class="swatch-row" id="colorSwatches">
+                <button type="button" class="swatch-btn" data-color="#88ccff" style="background:#88ccff" title="冷蓝赛博"></button>
+                <button type="button" class="swatch-btn" data-color="#4ef2ff" style="background:#4ef2ff" title="冰青电光"></button>
+                <button type="button" class="swatch-btn" data-color="#ff3b5c" style="background:#ff3b5c" title="猩红霓虹"></button>
+                <button type="button" class="swatch-btn" data-color="#c06cff" style="background:#c06cff" title="赛博暗紫"></button>
+                <button type="button" class="swatch-btn" data-color="#ffb85c" style="background:#ffb85c" title="黄昏暖金"></button>
+                <button type="button" class="swatch-btn" data-color="#6bff7a" style="background:#6bff7a" title="荧光毒绿"></button>
+                <button type="button" class="swatch-btn" data-color="#ff7ec9" style="background:#ff7ec9" title="樱花粉光"></button>
+                <button type="button" class="swatch-btn" data-color="#eef5ff" style="background:#eef5ff" title="纯净冷白"></button>
+              </div>
+              <div class="slider-row">
+                <label>色相 Hue <span id="valLightHue">206°</span></label>
+                <input type="range" id="lightHue" class="hue-slider" min="0" max="360" step="1" value="206" />
+              </div>
+              <div class="slider-row">
+                <label>饱和度 Saturation <span id="valLightSat">100%</span></label>
+                <input type="range" id="lightSat" min="0" max="100" step="1" value="100" />
+              </div>
+            </div>
+            <div class="check-row">
+              <label><input type="checkbox" id="showSourceOrb" checked /> 显示发光光源核心 (如发光糖果)</label>
+            </div>
+          </div>
+
+          <!-- 2. Core Look & Shadow (Minimalist) -->
+          <div class="ctrl-group">
+            <div class="ctrl-title">2. 立体质感 & 辉光 (Look)</div>
+            <div class="slider-row">
+              <label>3D 立体厚度 Relief <span id="valRelief">0.58</span></label>
+              <input type="range" id="reliefScale" min="0.05" max="1.5" step="0.02" value="0.58" />
+            </div>
+            <div class="slider-row">
+              <label>阴影强度 Shadow <span id="valShadowStr">0.92</span></label>
+              <input type="range" id="shadowStrength" min="0.0" max="1.0" step="0.02" value="0.92" />
+            </div>
+            <div class="slider-row">
+              <label>暗部留白 Ambient <span id="valAmbient">0.08</span></label>
+              <input type="range" id="ambientBase" min="0.0" max="0.4" step="0.01" value="0.08" />
+            </div>
+            <div class="slider-row">
+              <label>光学辉光 Glow <span id="valGlowInt">1.05</span></label>
+              <input type="range" id="glowIntensity" min="0.0" max="3.0" step="0.05" value="1.05" />
+            </div>
+          </div>
+
+          <!-- 3. Advanced (Collapsed by default so UI stays super clean!) -->
+          <details class="ctrl-group ctrl-advanced">
+            <summary class="ctrl-title ctrl-summary">▸ 高级微调 (Advanced)</summary>
+            <div class="advanced-body">
+              <div class="slider-row">
+                <label>深度平滑 Guided Smooth <span id="valSmooth">0.78</span></label>
+                <input type="range" id="depthSmooth" min="0.0" max="1.0" step="0.02" value="0.78" />
+              </div>
+              <div class="slider-row">
+                <label>光影柔化 Light Blur <span id="valLightBlur">0.52</span></label>
+                <input type="range" id="lightBlur" min="0.0" max="1.0" step="0.02" value="0.52" />
+              </div>
+              <div class="slider-row">
+                <label>阴影柔和度 Softness <span id="valShadowSoft">0.38</span></label>
+                <input type="range" id="shadowSoftness" min="0.02" max="1.2" step="0.02" value="0.38" />
+              </div>
+              <div class="slider-row">
+                <label>厚度阈值 Thickness <span id="valThickness">0.20</span></label>
+                <input type="range" id="shadowThickness" min="0.02" max="0.6" step="0.01" value="0.20" />
+              </div>
+              <div class="slider-row">
+                <label>光照色阶对比 Levels <span id="valContrast">1.32</span></label>
+                <input type="range" id="lightContrast" min="0.5" max="3.0" step="0.05" value="1.32" />
+              </div>
+              <div class="slider-row">
+                <label>三色调染色 Tritone <span id="valTint">0.68</span></label>
+                <input type="range" id="tintStrength" min="0.0" max="1.0" step="0.02" value="0.68" />
+              </div>
+              <div class="slider-row">
+                <label>赛璐璐阶梯 Toon <span id="valToon">0.12</span></label>
+                <input type="range" id="toonHardness" min="0.0" max="1.0" step="0.02" value="0.12" />
+              </div>
+              <div class="slider-row">
+                <label>剪影逆光 Rim Light <span id="valRim">0.35</span></label>
+                <input type="range" id="rimStrength" min="0.0" max="2.0" step="0.05" value="0.35" />
+              </div>
+              <div class="slider-row">
+                <label>高光反射 Specular <span id="valSpec">0.00</span></label>
+                <input type="range" id="specularStrength" min="0.0" max="1.5" step="0.05" value="0.0" />
+              </div>
+              <div class="slider-row">
+                <label>辉光半径 Spread <span id="valGlowRad">1.25</span></label>
+                <input type="range" id="glowRadius" min="0.2" max="2.5" step="0.05" value="1.25" />
+              </div>
+              <div class="slider-row">
+                <label>辉光阈值 Threshold <span id="valGlowThr">0.42</span></label>
+                <input type="range" id="glowThreshold" min="0.05" max="1.2" step="0.02" value="0.42" />
+              </div>
+            </div>
+          </details>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

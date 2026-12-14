@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anime 3D Relight</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="panel">
+    <header class="hdr">
+      <div class="brand">
+        <span class="dot" id="dotAi"></span>
+        <span>ANIME 3D RELIGHT</span>
+      </div>
+      <div class="hdr-right">
+        <button class="lang-btn" id="btnLang" title="切换中/英文界面 (Switch CN/EN)">EN</button>
+        <span class="badge" id="badgeAex">检测中...</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="label" id="lblPreset">快速预设（挂载后可在「效果控件」实时调节与 K 帧）</div>
+      <div class="preset-grid" id="presetGrid">
+        <button class="preset-btn active" data-preset="lighting" id="btnPresetLight">1. 灯光打光</button>
+        <button class="preset-btn" data-preset="text_projection" id="btnPresetText">2. 文字投影</button>
+        <button class="preset-btn" data-preset="stripe_sweep" id="btnPresetStripe">3. 条纹光影</button>
+      </div>
+    </section>
+
+    <button class="btn-primary" id="btnApply">
+      ✨ 一键烘焙 3D 图层并导入 AE
+    </button>
+
+    <div class="progress-wrap hidden" id="progressWrap">
+      <div class="progress-top">
+        <span id="progressText">正在准备...</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </div>
+
+    <div class="sub-actions">
+      <button class="btn-ghost" id="btnLinkLight" title="创建 AE 原生 3D 点光并自动联动">
+        💡 联动 AE 3D 灯光
+      </button>
+      <button class="btn-ghost" id="btnOpenWeb" title="在浏览器打开完整版 Web Studio">
+        🌐 Web Studio
+      </button>
+    </div>
+
+    <footer class="status-bar" id="statusBar">
+      选中任意视频 / 图片 / 预合成图层，点击上方按钮即可自动生成防闪烁 3D 深度并在效果控件中实时打光。
+    </footer>
+  </div>
+
+  <script src="js/panel.js"></script>
+</body>
+</html>
