@@ -5,6 +5,10 @@
 
   // Zero-dependency native CEP bridge (works across CEP 9..13 / AE 2021-2026+)
   const cep = window.__adobe_cep__ || null;
+  const nodeFs = typeof require === "function" ? require("fs") : null;
+  const nodePath = typeof require === "function" ? require("path") : null;
+  const nodeOs = typeof require === "function" ? require("os") : null;
+  const nodeCp = typeof require === "function" ? require("child_process") : null;
 
   const dotAi = document.getElementById("dotAi");
   const badgeAex = document.getElementById("badgeAex");
@@ -16,6 +20,17 @@
   const btnPresetLight = document.getElementById("btnPresetLight");
   const btnPresetText = document.getElementById("btnPresetText");
   const btnPresetStripe = document.getElementById("btnPresetStripe");
+  const lblSaveDir = document.getElementById("lblSaveDir");
+  const saveDirText = document.getElementById("saveDirText");
+  const btnPickDir = document.getElementById("btnPickDir");
+  const btnOpenDir = document.getElementById("btnOpenDir");
+  const firstRunModal = document.getElementById("firstRunModal");
+  const modalTitle = document.getElementById("modalTitle");
+  const modalDesc = document.getElementById("modalDesc");
+  const modalDefaultPath = document.getElementById("modalDefaultPath");
+  const btnModalPick = document.getElementById("btnModalPick");
+  const btnModalDefault = document.getElementById("btnModalDefault");
+  const btnModalCancel = document.getElementById("btnModalCancel");
   const progressWrap = document.getElementById("progressWrap");
   const progressText = document.getElementById("progressText");
   const progressPct = document.getElementById("progressPct");
@@ -32,6 +47,7 @@
   let selectedPreset = "lighting";
   let busy = false;
   let uiLang = "zh";
+  let currentSaveDir = "";
 
   const I18N = {
     zh: {
@@ -40,12 +56,23 @@
       pLight: "1. 灯光打光",
       pText: "2. 文字投影",
       pStripe: "3. 条纹光影",
+      lblSaveDir: "缓存保存位置",
+      btnPickDir: "更改",
+      btnOpenDir: "打开",
       applyBtn: "✨ 一键烘焙 3D 图层并导入 AE",
       linkLight: "💡 联动 AE 3D 灯光",
       aexReady: "原生 .aex 就绪",
       aexMissing: "未检测到 .aex",
       idleHint: "选中任意视频 / 图片 / 预合成图层，点击上方按钮即可自动生成 16-bit 3D 深度并在效果控件中实时打光。",
       langSwitched: "已切换为中文界面；重启 AE 后原生「效果控件」参数也将同步为中文！",
+      modalTitle: "首次生成 · 选择保存位置",
+      modalDesc: "深度缓存（.a3d）和预合成渲染素材会保存在此文件夹，后续可随时在面板中修改。",
+      btnModalPick: "📂 自定义保存位置",
+      btnModalDefault: "使用默认路径",
+      btnModalCancel: "取消",
+      pickDialogTitle: "选择 Anime 3D Relight 深度缓存保存文件夹",
+      saveDirUpdated: "已更新保存位置：",
+      saveDirFailed: "设置保存位置失败：",
     },
     en: {
       langBtn: "中文",
@@ -53,19 +80,183 @@
       pLight: "1. 3D Light",
       pText: "2. Text Proj",
       pStripe: "3. Stripes",
+      lblSaveDir: "Cache Save Folder",
+      btnPickDir: "Change",
+      btnOpenDir: "Open",
       applyBtn: "✨ Bake 3D Layer & Apply to AE",
       linkLight: "💡 Link AE 3D Light",
       aexReady: ".aex Ready",
       aexMissing: ".aex Missing",
       idleHint: "Select any Video, Image, or Precomp layer and click above to generate 16-bit 3D depth and relight live in Effect Controls.",
       langSwitched: "Switched to English UI; restart AE to also switch native Effect Controls to English!",
+      modalTitle: "First Run · Choose Save Folder",
+      modalDesc: "16-bit depth caches (.a3d) and baked precomp assets will be stored here. You can change it anytime in the panel.",
+      btnModalPick: "📂 Choose Custom Folder",
+      btnModalDefault: "Use Default Folder",
+      btnModalCancel: "Cancel",
+      pickDialogTitle: "Select Anime 3D Relight Cache Save Folder",
+      saveDirUpdated: "Save folder updated: ",
+      saveDirFailed: "Failed to set save folder: ",
     },
   };
 
-  function getLangFilePath() {
+  function getAppDataBaseDir() {
     const localApp = (typeof process !== "undefined" && process.env && process.env.LOCALAPPDATA) || "";
     if (!localApp || !nodePath) return "";
-    return nodePath.join(localApp, "Anime3DRelight", "language.txt");
+    return nodePath.join(localApp, "Anime3DRelight");
+  }
+
+  function getLangFilePath() {
+    const base = getAppDataBaseDir();
+    return base ? nodePath.join(base, "language.txt") : "";
+  }
+
+  function getCacheDirConfigPath() {
+    const base = getAppDataBaseDir();
+    return base ? nodePath.join(base, "cache_dir.txt") : "";
+  }
+
+  function getDefaultCacheDir() {
+    const base = getAppDataBaseDir();
+    return base ? nodePath.join(base, "caches") : "";
+  }
+
+  function loadCacheDirState() {
+    const defDir = getDefaultCacheDir();
+    try {
+      const cfgPath = getCacheDirConfigPath();
+      if (cfgPath && nodeFs && nodeFs.existsSync(cfgPath)) {
+        const raw = nodeFs.readFileSync(cfgPath, "utf8").replace(/^\uFEFF/, "").trim();
+        if (raw) {
+          return { configured: true, dir: nodePath ? nodePath.normalize(raw) : raw, defaultDir: defDir };
+        }
+      }
+    } catch (e) {}
+    return { configured: false, dir: defDir, defaultDir: defDir };
+  }
+
+  function refreshSaveDirUI() {
+    const st = loadCacheDirState();
+    currentSaveDir = st.dir || st.defaultDir || "";
+    if (saveDirText) {
+      saveDirText.textContent = currentSaveDir || (uiLang === "en" ? "Default Cache Folder" : "默认缓存目录");
+      saveDirText.title = currentSaveDir || "";
+    }
+    if (modalDefaultPath) {
+      modalDefaultPath.textContent = (uiLang === "en" ? "Default: " : "默认路径：") + (st.defaultDir || "");
+    }
+    return st;
+  }
+
+  async function saveCacheDirSetting(targetDir) {
+    const normalized = nodePath ? nodePath.normalize(String(targetDir || "").trim()) : String(targetDir || "").trim();
+    if (!normalized) throw new Error("路径为空");
+    if (nodeFs && nodePath) {
+      nodeFs.mkdirSync(normalized, { recursive: true });
+      const cfgPath = getCacheDirConfigPath();
+      if (cfgPath) {
+        nodeFs.mkdirSync(nodePath.dirname(cfgPath), { recursive: true });
+        nodeFs.writeFileSync(cfgPath, normalized, "utf8");
+      }
+    }
+    // Also notify local backend if running (best-effort)
+    try {
+      await fetch(API_BASE + "/api/settings/cache-dir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dir: normalized }),
+      });
+    } catch (e) {}
+    refreshSaveDirUI();
+    return normalized;
+  }
+
+  async function pickFolderNative(promptTitle) {
+    // Primary: native CEP OS folder picker (instant, Unicode-safe, non-blocking)
+    try {
+      if (window.cep && window.cep.fs && typeof window.cep.fs.showOpenDialogEx === "function") {
+        const res = window.cep.fs.showOpenDialogEx(false, true, promptTitle, currentSaveDir || "");
+        if (res && res.err === 0 && Array.isArray(res.data) && res.data.length > 0 && res.data[0]) {
+          return nodePath ? nodePath.normalize(res.data[0]) : res.data[0];
+        }
+        return "";
+      }
+    } catch (e) {}
+    // Fallback: ExtendScript Folder.selectDialog
+    const escTitle = String(promptTitle || "Select Save Folder").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const escInit = String(currentSaveDir || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const r = await evalJSX('A3DR_selectFolderDialog("' + escTitle + '","' + escInit + '")');
+    if (r && r.ok && r.path) {
+      return nodePath ? nodePath.normalize(r.path) : r.path;
+    }
+    return "";
+  }
+
+  function openSaveFolderInExplorer() {
+    const dir = currentSaveDir || getDefaultCacheDir();
+    if (!dir) return;
+    try {
+      if (nodeFs) nodeFs.mkdirSync(dir, { recursive: true });
+      if (nodeCp) {
+        const child = nodeCp.spawn("explorer.exe", [dir], { detached: true, stdio: "ignore" });
+        child.unref();
+      }
+    } catch (e) {}
+  }
+
+  function ensureSaveDirBeforeFirstRun() {
+    const st = refreshSaveDirUI();
+    if (st.configured && st.dir) {
+      return Promise.resolve({ ok: true, dir: st.dir });
+    }
+    return new Promise((resolve) => {
+      if (!firstRunModal) {
+        resolve({ ok: true, dir: st.defaultDir });
+        return;
+      }
+      firstRunModal.classList.remove("hidden");
+
+      const cleanup = () => {
+        firstRunModal.classList.add("hidden");
+        btnModalPick.removeEventListener("click", onPick);
+        btnModalDefault.removeEventListener("click", onDefault);
+        btnModalCancel.removeEventListener("click", onCancel);
+      };
+
+      const onPick = async () => {
+        const t = I18N[uiLang] || I18N.zh;
+        try {
+          const picked = await pickFolderNative(t.pickDialogTitle);
+          if (!picked) return; // User cancelled OS picker -> stay on modal
+          const saved = await saveCacheDirSetting(picked);
+          cleanup();
+          setStatus(t.saveDirUpdated + saved, "ok");
+          resolve({ ok: true, dir: saved });
+        } catch (err) {
+          setStatus(t.saveDirFailed + (err.message || String(err)), "err");
+        }
+      };
+
+      const onDefault = async () => {
+        const t = I18N[uiLang] || I18N.zh;
+        try {
+          const saved = await saveCacheDirSetting(st.defaultDir);
+          cleanup();
+          resolve({ ok: true, dir: saved });
+        } catch (err) {
+          setStatus(t.saveDirFailed + (err.message || String(err)), "err");
+        }
+      };
+
+      const onCancel = () => {
+        cleanup();
+        resolve({ ok: false, cancelled: true });
+      };
+
+      btnModalPick.addEventListener("click", onPick);
+      btnModalDefault.addEventListener("click", onDefault);
+      btnModalCancel.addEventListener("click", onCancel);
+    });
   }
 
   function loadSavedLang() {
@@ -87,21 +278,25 @@
     if (btnPresetLight) btnPresetLight.textContent = t.pLight;
     if (btnPresetText) btnPresetText.textContent = t.pText;
     if (btnPresetStripe) btnPresetStripe.textContent = t.pStripe;
+    if (lblSaveDir) lblSaveDir.textContent = t.lblSaveDir;
+    if (btnPickDir) btnPickDir.textContent = t.btnPickDir;
+    if (btnOpenDir) btnOpenDir.textContent = t.btnOpenDir;
     if (btnApply) btnApply.textContent = t.applyBtn;
     if (btnLinkLight) btnLinkLight.textContent = t.linkLight;
+    if (modalTitle) modalTitle.textContent = t.modalTitle;
+    if (modalDesc) modalDesc.textContent = t.modalDesc;
+    if (btnModalPick) btnModalPick.textContent = t.btnModalPick;
+    if (btnModalDefault) btnModalDefault.textContent = t.btnModalDefault;
+    if (btnModalCancel) btnModalCancel.textContent = t.btnModalCancel;
     if (badgeAex.classList.contains("ok")) badgeAex.textContent = t.aexReady;
     else if (badgeAex.classList.contains("warn")) badgeAex.textContent = t.aexMissing;
+    refreshSaveDirUI();
     if (showNotice) {
       setStatus(t.langSwitched, "ok");
     } else if (!busy) {
       setStatus(t.idleHint);
     }
   }
-
-  const nodeFs = typeof require === "function" ? require("fs") : null;
-  const nodePath = typeof require === "function" ? require("path") : null;
-  const nodeOs = typeof require === "function" ? require("os") : null;
-  const nodeCp = typeof require === "function" ? require("child_process") : null;
 
   function setStatus(msg, cls = "") {
     statusBar.textContent = msg;
@@ -292,6 +487,12 @@
 
   async function runOneClickRelight() {
     if (busy) return;
+    // First-time generation: prompt user to choose or confirm save directory!
+    const dirChoice = await ensureSaveDirBeforeFirstRun();
+    if (!dirChoice || !dirChoice.ok) {
+      return;
+    }
+
     busy = true;
     btnApply.disabled = true;
     try {
@@ -309,6 +510,7 @@
 
       let bakePayload = {
         outputDir: info.projectDir || "",
+        cacheDir: dirChoice.dir || currentSaveDir || "",
         baseName: info.layerName || "clip",
         sourceFilePath: info.sourcePath || "",
         isPrecomp: Boolean(info.isPrecomp),
@@ -472,6 +674,25 @@
     }
   });
 
+  if (btnPickDir) {
+    btnPickDir.addEventListener("click", async () => {
+      if (busy) return;
+      const t = I18N[uiLang] || I18N.zh;
+      try {
+        const picked = await pickFolderNative(t.pickDialogTitle);
+        if (!picked) return;
+        const saved = await saveCacheDirSetting(picked);
+        setStatus(t.saveDirUpdated + saved, "ok");
+      } catch (err) {
+        setStatus(t.saveDirFailed + (err.message || String(err)), "err");
+      }
+    });
+  }
+
+  if (btnOpenDir) {
+    btnOpenDir.addEventListener("click", openSaveFolderInExplorer);
+  }
+
   if (btnLang) {
     btnLang.addEventListener("click", () => {
       uiLang = uiLang === "zh" ? "en" : "zh";
@@ -487,6 +708,7 @@
   }
 
   uiLang = loadSavedLang();
+  refreshSaveDirUI();
   applyLangUI(false);
   checkHealth();
   checkAex();

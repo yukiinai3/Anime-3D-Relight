@@ -58,9 +58,27 @@ public:
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH);
         if (n == 0 || n >= MAX_PATH) return nullptr;
 
-        std::wstring path = std::wstring(envBuf, n) + L"\\Anime3DRelight\\caches\\cache_" + std::to_wstring(cacheId) + L".a3d";
+        const std::wstring baseAppDir = std::wstring(envBuf, n) + L"\\Anime3DRelight";
+        const std::wstring fileName   = L"cache_" + std::to_wstring(cacheId) + L".a3d";
+
+        // Build search order: 1) user-configured custom save folder (cache_dir.txt), 2) default %LOCALAPPDATA%\Anime3DRelight\caches
+        std::vector<std::wstring> candidates;
+        std::wstring customDir = ReadCustomCacheDirW(baseAppDir);
+        if (!customDir.empty()) {
+            candidates.push_back(customDir + L"\\" + fileName);
+        }
+        candidates.push_back(baseAppDir + L"\\caches\\" + fileName);
+
+        std::wstring path;
         WIN32_FILE_ATTRIBUTE_DATA fad = {};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return nullptr;
+        for (const auto& cand : candidates) {
+            if (GetFileAttributesExW(cand.c_str(), GetFileExInfoStandard, &fad)) {
+                path = cand;
+                break;
+            }
+        }
+        if (path.empty()) return nullptr;
+
         ULARGE_INTEGER uli;
         uli.LowPart  = fad.ftLastWriteTime.dwLowDateTime;
         uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
@@ -144,6 +162,39 @@ public:
     }
 
 private:
+    static std::wstring ReadCustomCacheDirW(const std::wstring& baseAppDir) {
+        const std::wstring cfgPath = baseAppDir + L"\\cache_dir.txt";
+        HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return {};
+        char buf[2048] = {};
+        DWORD br = 0;
+        BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &br, nullptr);
+        CloseHandle(h);
+        if (!ok || br == 0) return {};
+
+        std::string utf8(buf, br);
+        // Strip optional UTF-8 BOM
+        if (utf8.size() >= 3 && (unsigned char)utf8[0] == 0xEF && (unsigned char)utf8[1] == 0xBB && (unsigned char)utf8[2] == 0xBF) {
+            utf8.erase(0, 3);
+        }
+        // Take first line & trim whitespace / trailing slashes
+        size_t nl = utf8.find_first_of("\r\n");
+        if (nl != std::string::npos) utf8.resize(nl);
+        while (!utf8.empty() && (utf8.back() == ' ' || utf8.back() == '\t' || utf8.back() == '\\' || utf8.back() == '/')) {
+            utf8.pop_back();
+        }
+        size_t lead = utf8.find_first_not_of(" \t");
+        if (lead == std::string::npos) return {};
+        utf8.erase(0, lead);
+        if (utf8.empty()) return {};
+
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), nullptr, 0);
+        if (wlen <= 0) return {};
+        std::wstring out(wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), &out[0], wlen);
+        return out;
+    }
+
     std::mutex mtx_;
     std::unordered_map<int32_t, std::shared_ptr<DepthCacheEntry>> map_;
     std::unordered_map<uint32_t, int32_t> layerToCache_;

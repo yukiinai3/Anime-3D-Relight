@@ -28,6 +28,17 @@
       </div>
     </section>
 
+    <section class="card save-card">
+      <div class="save-top">
+        <span class="label" id="lblSaveDir">缓存保存位置</span>
+        <div class="save-btns">
+          <button class="mini-btn" id="btnPickDir" title="自定义深度缓存与渲染保存文件夹">更改</button>
+          <button class="mini-btn" id="btnOpenDir" title="在资源管理器中打开">打开</button>
+        </div>
+      </div>
+      <div class="save-path" id="saveDirText" title="">默认缓存目录</div>
+    </section>
+
     <button class="btn-primary" id="btnApply">
       ✨ 一键烘焙 3D 图层并导入 AE
     </button>
@@ -52,8 +63,26 @@
     </div>
 
     <footer class="status-bar" id="statusBar">
-      选中任意视频 / 图片 / 预合成图层，点击上方按钮即可自动生成防闪烁 3D 深度并在效果控件中实时打光。
+      选中任意视频 / 图片 / 预合成图层，点击上方按钮即可自动生成 16-bit 3D 深度并在效果控件中实时打光。
     </footer>
+  </div>
+
+  <!-- First-Run Save Directory Modal -->
+  <div class="modal-backdrop hidden" id="firstRunModal">
+    <div class="modal-box">
+      <div class="modal-title" id="modalTitle">首次生成 · 选择保存位置</div>
+      <div class="modal-desc" id="modalDesc">
+        深度缓存（.a3d）和预合成渲染素材会保存在此文件夹，后续可随时在面板中修改。
+      </div>
+      <div class="modal-path" id="modalDefaultPath"></div>
+      <div class="modal-actions">
+        <button class="btn-primary modal-btn" id="btnModalPick">📂 自定义保存位置</button>
+        <div class="modal-sub">
+          <button class="btn-ghost" id="btnModalDefault">使用默认路径</button>
+          <button class="btn-ghost" id="btnModalCancel">取消</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="js/panel.js"></script>

@@ -308,13 +308,46 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Helper: write native 16-bit .a3d binary depth cache to %LOCALAPPDATA%\Anime3DRelight\caches\cache_<id>.a3d
+    // Helper: read/write user custom save directory (%LOCALAPPDATA%\Anime3DRelight\cache_dir.txt)
+    const localAppDataRoot = process.env.LOCALAPPDATA || path.resolve(__dirname, 'outputs');
+    const appConfigDir = path.join(localAppDataRoot, 'Anime3DRelight');
+    const defaultCacheDir = path.join(appConfigDir, 'caches');
+    const cacheDirConfigFile = path.join(appConfigDir, 'cache_dir.txt');
+
+    async function readCacheDirSetting() {
+      try {
+        const raw = (await fs.readFile(cacheDirConfigFile, 'utf8')).replace(/^\uFEFF/, '').trim();
+        if (raw) {
+          return { configured: true, dir: path.resolve(raw), defaultDir: defaultCacheDir };
+        }
+      } catch {}
+      return { configured: false, dir: defaultCacheDir, defaultDir: defaultCacheDir };
+    }
+
+    if (url.pathname === '/api/settings/cache-dir' && req.method === 'GET') {
+      const cfg = await readCacheDirSetting();
+      sendJson(res, 200, { ok: true, ...cfg });
+      return;
+    }
+
+    if (url.pathname === '/api/settings/cache-dir' && req.method === 'POST') {
+      const { dir } = await readJsonBody(req);
+      const targetDir = dir && String(dir).trim() ? path.resolve(String(dir).trim()) : defaultCacheDir;
+      await fs.mkdir(targetDir, { recursive: true });
+      await fs.mkdir(appConfigDir, { recursive: true });
+      await fs.writeFile(cacheDirConfigFile, targetDir, 'utf8');
+      sendJson(res, 200, { ok: true, configured: true, dir: targetDir, defaultDir: defaultCacheDir });
+      return;
+    }
+
+    // Helper: write native 16-bit .a3d binary depth cache to configured save directory (or default %LOCALAPPDATA%\Anime3DRelight\caches)
     // Directly read by Anime3DRelight.aex into GPU R16_UNORM -> ZERO depth layer imported into AE!
     if (url.pathname === '/api/bake-ae-assets' && req.method === 'POST') {
       const {
         jobId,
         depthFilePath,
         outputDir,
+        cacheDir: requestedCacheDir = '',
         baseName = 'clip',
         isPrecomp = false,
         fullResFramesDir = '',
@@ -323,8 +356,10 @@ const server = http.createServer(async (req, res) => {
 
       const safeName = String(baseName || 'clip').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_').slice(0, 36) || 'clip';
       const stamp = Date.now().toString(36);
-      const localAppData = process.env.LOCALAPPDATA || path.resolve(__dirname, 'outputs');
-      const cacheDir = path.join(localAppData, 'Anime3DRelight', 'caches');
+      const cfg = await readCacheDirSetting();
+      const cacheDir = requestedCacheDir && String(requestedCacheDir).trim()
+        ? path.resolve(String(requestedCacheDir).trim())
+        : cfg.dir;
       await fs.mkdir(cacheDir, { recursive: true });
 
       // Strictly 6-digit integer [100000..999999]: 100% exact in IEEE-754 32-bit float (AE PF_Param_FLOAT_SLIDER)!
@@ -403,9 +438,11 @@ const server = http.createServer(async (req, res) => {
 
         // Only bake source MP4 for Precomps (at 100% native resolution -> decouples from heavy upstream effects!)
         if (isPrecomp && fullResFramesDir) {
-          const baseOutDir = outputDir
-            ? path.join(path.resolve(outputDir), 'Anime3DRelight_Assets')
-            : path.resolve(__dirname, 'outputs', 'ae_assets');
+          const baseOutDir = (requestedCacheDir || cfg.configured)
+            ? path.join(cacheDir, 'renders')
+            : (outputDir
+              ? path.join(path.resolve(outputDir), 'Anime3DRelight_Assets')
+              : path.join(cacheDir, 'renders'));
           await fs.mkdir(baseOutDir, { recursive: true });
           const fullDir = path.resolve(fullResFramesDir);
           outSourceMp4 = path.join(baseOutDir, `${safeName}_${stamp}_source.mp4`);
@@ -430,6 +467,8 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           isVideo: true,
           depthCacheId,
+          cacheDir,
+          a3dPath,
           sourceFilePath: outSourceMp4, // Empty for Footage -> AE duplicates original lossless layer!
           fps,
           frameCount: a3dMeta.frameCount,
@@ -448,6 +487,8 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           isVideo: false,
           depthCacheId,
+          cacheDir,
+          a3dPath,
           sourceFilePath: '',
           fps: 24,
           frameCount: 1,

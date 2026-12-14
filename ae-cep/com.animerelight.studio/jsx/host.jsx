@@ -425,3 +425,25 @@ function A3DR_linkAE3DLight() {
     return A3DR_toJSON({ ok: false, error: String(err) });
   }
 }
+
+// 5. Fallback native folder picker dialog via ExtendScript (when cep.fs.showOpenDialogEx is unavailable)
+function A3DR_selectFolderDialog(promptText, initialPath) {
+  try {
+    var picked = null;
+    if (initialPath) {
+      var startFolder = new Folder(initialPath);
+      if (startFolder.exists) {
+        picked = startFolder.selectDlg(promptText || "Select Save Folder");
+      }
+    }
+    if (!picked) {
+      picked = Folder.selectDialog(promptText || "Select Save Folder");
+    }
+    if (!picked) {
+      return A3DR_toJSON({ ok: false, cancelled: true });
+    }
+    return A3DR_toJSON({ ok: true, path: picked.fsName });
+  } catch (err) {
+    return A3DR_toJSON({ ok: false, error: String(err) });
+  }
+}
