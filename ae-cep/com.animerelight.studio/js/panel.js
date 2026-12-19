@@ -663,9 +663,24 @@
   btnLinkLight.addEventListener("click", async () => {
     const res = await evalJSX("A3DR_linkAE3DLight()");
     if (res && res.ok) {
-      setStatus("已创建/选中 AE 3D 灯光「" + res.lightName + "」并开启 Use AE 3D Lights，直接在合成窗口拖动即可 K 帧！", "ok");
+      const cnt = Number(res.totalLights) || 1;
+      if (res.maxReached) {
+        setStatus(
+          uiLang === "en"
+            ? "Already linked 3 AE 3D lights (max 3). Selected all 3 lights in the timeline!"
+            : "当前合成已联动满 3 盏 AE 3D 灯光（上限 3 盏），已为你全部选中！",
+          "ok"
+        );
+      } else {
+        setStatus(
+          uiLang === "en"
+            ? "Added AE 3D light \"" + res.lightName + "\" (" + cnt + "/3) & enabled Use AE 3D Lights. Click again to add up to 3!"
+            : "已新增 AE 3D 灯光「" + res.lightName + "」（当前 " + cnt + "/3 盏）并开启联动，可再点继续添加（最多 3 盏）！",
+          "ok"
+        );
+      }
     } else {
-      setStatus("联动灯光失败: " + ((res && res.error) || "未知错误"), "err");
+      setStatus((uiLang === "en" ? "Failed to link AE 3D light: " : "联动灯光失败: ") + ((res && res.error) || "未知错误"), "err");
     }
   });
 

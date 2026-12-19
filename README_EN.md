@@ -2,7 +2,7 @@
 
 # Anime 3D Relight Studio
 
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** | [Changelog](CHANGELOG.md)
 
 GPU-Accelerated 3D Anime Relighting for Adobe After Effects 2021–2026+ — Native DirectX 11 SmartFX `.aex` + 1-Click CEP Helper + Universal Agent MCP / CLI
 
@@ -24,7 +24,9 @@ GPU-Accelerated 3D Anime Relighting for Adobe After Effects 2021–2026+ — Nat
   - **Zero Extra Depth Layers**: Reads 16-bit binary `.a3d` depth caches directly into GPU `R16_UNORM` textures (65,536 depth levels) without cluttering your Project Bin or Timeline. Includes per-layer cache memory so clicking AE's **Reset** button never loses AI depth.
   - **3-Stage Silhouette Anti-Aliasing**: Native 1px RGB-guided depth upsampling + 4-tap anti-aliased silhouette rim + 1px edge feathering to eliminate jagged stair-stepping on lit anime outlines.
   - **5 Live Diagnostic Views**: `Final` / `Light Pass` / `Depth` / `Normal` / `3D Mesh`.
-  - **4 Lighting & Projection Modes**: `Point` / `Spot` / `Stripe Sweep` / `Layer Projection` (projects any AE Text or Image layer onto the 3D character surface), plus **AE Native 3D Lights** linking and full keyframe support.
+  - **Up to 3 Independent 3D Lights (Zero Extra VRAM)**: Built-in **Light 1 (Key)** + **Light 2 (Fill)** + **Light 3 (Rim)** via a linear HDR additive GPU pass (zero overhead when Light 2/3 are off, 100% compatible with v1.0 `.aep` projects). Also reads up to **3 active native AE 3D Lights** (click **`💡 Link AE 3D Light`** repeatedly in CEP to add Lights 1–3 automatically).
+  - **360° Anime Backlight Silhouette Rim & Adjustable Sharpness**: Moving any light behind the character (`-Z`) triggers an anti-aliased 360° silhouette rim across hair strands, shoulders, and dark clothes, tunable via **`Advanced → Rim Sharpness`** from `0%` (soft cinematic glow) to `100%` (razor-crisp 1.2px cel-anime hairline).
+  - **4 Lighting & Projection Modes**: Light 1 supports `Point` / `Spot` / `Stripe Sweep` / `Layer Projection` (projects any AE Text or Image layer onto the 3D character surface); Light 2 & 3 provide streamlined `Point` / `Spot` controls with full keyframing.
   - **Real-Time Speed**: ~**166 FPS at 1080p** (RTX 4060 Laptop) with DXBC disk shader caching and live `.hlsl` hot-reloading.
 - **Bilingual UI (Simplified Chinese & English)**:
   - Both `.aex` Effect Controls and the CEP panel support **English & Simplified Chinese**. Auto-detects system locale, switchable anytime via the **`EN / 中文`** toggle in the CEP panel, and `.aep` projects stay 100% cross-compatible between languages.
@@ -53,10 +55,11 @@ Download the latest `Anime3DRelight_Win64_AE2021-2026.zip` from **[Releases](htt
 | **View** | Switch between `Final`, `Light Pass`, `Depth`, `Normal`, and `3D Mesh` |
 | **Mode** | Switch between `Point`, `Spot`, `Stripe Sweep`, and `Layer Projection` |
 | **Depth Layer / Projection Layer** | Optional external depth layer; pick any AE text/image layer for 3D projection |
-| **Use AE 3D Lights** | Links directly to native After Effects 3D Light layers in the active comp |
-| **Light**: `Position (3D)`, `Color`, `Intensity`, `Falloff`, `Angle / Scale` | Live 3D light controls & keyframing (`+Z` toward camera, `-Z` behind character for rim backlighting) |
+| **Use AE 3D Lights** | Reads up to **3 active** native After Effects 3D Light layers in the active comp (Point / Spot, skips Ambient) |
+| **Light 1 (Key)** | Independent `Enable`, `Position (3D)`, `Color`, `Intensity`, `Falloff`, `Angle / Scale` (`+Z` front, `-Z` behind character for 360° rim light) |
+| **Light 2 (Fill) / Light 3 (Rim)** *(collapsed)* | Streamlined multi-light controls: `Enable`, `Point / Spot`, `Position (3D)`, `Color`, `Intensity`, `Falloff`, `Cone Angle` (Light 3 defaults to `-Z` behind character) |
 | **Look**: `3D Depth`, `Shadow`, `Ambient`, `Glow` | Core 3D relief extrusion, raymarched self-shadowing, ambient fill, and Optical Glow |
-| **Advanced** *(collapsed by default)* | `Depth Smooth`, `Light Blur`, `Shadow Softness`, `Contrast`, `Color Tint`, `Rim Light`, `Stripe Density`, `Pattern Angle`, `Source Orb`, `Mesh Yaw`, `Mesh Pitch`, `Depth Cache ID` |
+| **Advanced** *(collapsed by default)* | `Depth Smooth`, `Light Blur`, `Shadow Softness`, `Contrast`, `Color Tint`, `Rim Light`, **`Rim Sharpness (0–100%)`**, `Stripe Density`, `Pattern Angle`, `Source Orb`, `Mesh Yaw`, `Mesh Pitch`, `Depth Cache ID` |
 
 ---
 

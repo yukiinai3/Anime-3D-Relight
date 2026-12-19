@@ -100,8 +100,16 @@ struct alignas(16) RelightCB {
     float   uDepthSize[2];
     int32_t uDepthMode;
     int32_t uSwizzleOutput;
+
+    int32_t uLightPassMode;      // 0=First light + ambient, 1=Additive light only, 2=Ambient only (0 lights)
+    int32_t uActiveLightCount;
+    float   uRimSharpness;       // 0.0 (soft dreamy rim) .. 1.0 (razor-sharp cel rim)
+    float   uPadMulti;
+
+    float   uAllLightPos[3][4];   // xyz = pos, w = enabled (1.0 / 0.0)
+    float   uAllLightColor[3][4]; // rgb = color, a = intensity
 };
-static_assert(sizeof(RelightCB) == 272, "RelightCB must match HLSL cbuffer size (272 bytes)");
+static_assert(sizeof(RelightCB) == 384, "RelightCB must match HLSL cbuffer size (384 bytes)");
 
 static DXGI_FORMAT FormatForBpc(int bpc) {
     if (bpc == 116) return DXGI_FORMAT_R16_UNORM;
@@ -385,6 +393,7 @@ struct D3D11Relighter::Impl {
     ComPtr<ID3D11DepthStencilState> dsDisabled;
     ComPtr<ID3D11DepthStencilState> dsEnabled;
     ComPtr<ID3D11BlendState>        bsOpaque;
+    ComPtr<ID3D11BlendState>        bsAdditive;
 
     ComPtr<ID3D11VertexShader>      vsQuad;
     ComPtr<ID3D11VertexShader>      vsMesh;
@@ -629,6 +638,18 @@ struct D3D11Relighter::Impl {
         bd.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(device->CreateBlendState(&bd, &bsOpaque))) return false;
 
+        D3D11_BLEND_DESC addBd = {};
+        addBd.IndependentBlendEnable = FALSE;
+        addBd.RenderTarget[0].BlendEnable = TRUE;
+        addBd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        addBd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        addBd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        addBd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        addBd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        addBd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        addBd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(device->CreateBlendState(&addBd, &bsAdditive))) return false;
+
         const int gx = 220, gy = 124;
         std::vector<float> verts;
         verts.reserve(static_cast<size_t>(gx + 1) * (gy + 1) * 2);
@@ -829,7 +850,7 @@ struct D3D11Relighter::Impl {
         psDepthFilter.Reset(); psNormal.Reset(); psRelightRaw.Reset(); psLightDenoise.Reset();
         psShadeCompose.Reset(); psGlowExtract.Reset(); psKawaseDown.Reset(); psKawaseUp.Reset();
         psComposite.Reset(); psMesh3D.Reset();
-        bsOpaque.Reset(); dsDisabled.Reset(); dsEnabled.Reset(); rsNoCull.Reset();
+        bsOpaque.Reset(); bsAdditive.Reset(); dsDisabled.Reset(); dsEnabled.Reset(); rsNoCull.Reset();
         sLinear.Reset(); sPoint.Reset(); cbuffer.Reset();
         ctx.Reset(); device.Reset();
     }
@@ -938,29 +959,52 @@ bool D3D11Relighter::RenderNative(
     cb.uAspect          = aspect;
     cb.uReliefScale     = params.reliefScale;
     cb.uViewMode        = params.viewMode;
-    cb.uLightType       = params.lightType;
+    cb.uLightType       = params.lights[0].lightType;
     cb.uHasDepth        = useDepth ? 1 : 0;
     cb.uHasProjection   = useProj ? 1 : 0;
 
-    cb.uLightPos[0]     = params.lightPos[0];
-    cb.uLightPos[1]     = params.lightPos[1];
-    cb.uLightPos[2]     = params.lightPos[2];
-    cb.uLightIntensity  = params.lightIntensity;
+    cb.uLightPos[0]     = params.lights[0].pos[0];
+    cb.uLightPos[1]     = params.lights[0].pos[1];
+    cb.uLightPos[2]     = params.lights[0].pos[2];
+    cb.uLightIntensity  = params.lights[0].intensity;
 
-    cb.uLightColor[0]   = params.lightColor[0];
-    cb.uLightColor[1]   = params.lightColor[1];
-    cb.uLightColor[2]   = params.lightColor[2];
-    cb.uLightFalloff    = params.lightFalloff;
+    cb.uLightColor[0]   = params.lights[0].color[0];
+    cb.uLightColor[1]   = params.lights[0].color[1];
+    cb.uLightColor[2]   = params.lights[0].color[2];
+    cb.uLightFalloff    = params.lights[0].falloff;
 
-    cb.uSpotAngle       = params.spotAngleRad;
-    cb.uSpotSoftness    = params.spotSoftness;
+    cb.uSpotAngle       = params.lights[0].spotAngleRad;
+    cb.uSpotSoftness    = params.lights[0].spotSoftness;
     cb.uStripeFreq      = params.stripeFreq;
     cb.uStripeAngle     = params.stripeAngleRad;
-    cb.uStripeWidth     = params.stripeWidth;
+    cb.uStripeWidth     = params.lights[0].stripeWidth;
 
-    cb.uGoboScale       = params.goboScale;
+    cb.uGoboScale       = params.lights[0].goboScale;
     cb.uGoboAngle       = params.goboAngleRad;
     cb.uShowSourceOrb   = params.showSourceOrb ? 1 : 0;
+
+    // Pack active lights for 3D Mesh view indicators
+    int activeLightIndices[kMaxRelightLights] = {};
+    int activeLightCount = 0;
+    for (int k = 0; k < kMaxRelightLights; ++k) {
+        const auto& L = params.lights[k];
+        const bool isActive = L.enabled && (L.intensity > 1e-4f);
+        cb.uAllLightPos[k][0]   = L.pos[0];
+        cb.uAllLightPos[k][1]   = L.pos[1];
+        cb.uAllLightPos[k][2]   = L.pos[2];
+        cb.uAllLightPos[k][3]   = isActive ? 1.0f : 0.0f;
+        cb.uAllLightColor[k][0] = L.color[0];
+        cb.uAllLightColor[k][1] = L.color[1];
+        cb.uAllLightColor[k][2] = L.color[2];
+        cb.uAllLightColor[k][3] = L.intensity;
+        if (isActive) {
+            activeLightIndices[activeLightCount++] = k;
+        }
+    }
+    cb.uActiveLightCount = activeLightCount;
+    cb.uLightPassMode    = 0;
+    cb.uRimSharpness     = params.rimSharpness;
+    cb.uPadMulti         = 0.0f;
 
     cb.uDepthSmooth     = params.depthSmooth;
     cb.uLightBlur       = params.lightBlur;
@@ -1034,37 +1078,71 @@ bool D3D11Relighter::RenderNative(
 
     const bool needLighting = (params.viewMode == 0 || params.viewMode == 1 || params.viewMode == 4);
     if (needLighting) {
-        // ---- Pass 3: 40-Step Shadow Raymarch + Multi-Mode Lighting ----
-        impl_->DrawQuad(
-            impl_->psRelightRaw.Get(), w, h,
-            impl_->lightRaw.rtv.Get(), nullptr,
-            impl_->depthV.srv.Get(), impl_->normalRT.srv.Get(),
-            useProj ? impl_->projTex.srv.Get() : nullptr
-        );
+        if (activeLightCount == 0) {
+            // All lights disabled: write clean ambient dark base so no stale frame lingers in hdrRT/lightPassRT
+            cb.uLightPassMode = 2;
+            impl_->UpdateCB(cb);
+            ctx->OMSetBlendState(impl_->bsOpaque.Get(), blendFactor, 0xFFFFFFFF);
+            impl_->DrawQuad(
+                impl_->psShadeCompose.Get(), w, h,
+                impl_->hdrRT.rtv.Get(), impl_->lightPassRT.rtv.Get(),
+                impl_->inputTex.srv.Get(), impl_->depthV.srv.Get(), impl_->lightDenoiseV.srv.Get()
+            );
+        } else {
+            for (int idx = 0; idx < activeLightCount; ++idx) {
+                const auto& L = params.lights[activeLightIndices[idx]];
+                cb.uLightType      = L.lightType;
+                cb.uLightPos[0]    = L.pos[0];
+                cb.uLightPos[1]    = L.pos[1];
+                cb.uLightPos[2]    = L.pos[2];
+                cb.uLightIntensity = L.intensity;
+                cb.uLightColor[0]  = L.color[0];
+                cb.uLightColor[1]  = L.color[1];
+                cb.uLightColor[2]  = L.color[2];
+                cb.uLightFalloff   = L.falloff;
+                cb.uSpotAngle      = L.spotAngleRad;
+                cb.uSpotSoftness   = L.spotSoftness;
+                cb.uStripeWidth    = L.stripeWidth;
+                cb.uGoboScale      = L.goboScale;
+                cb.uLightPassMode  = (idx == 0) ? 0 : 1;
 
-        // ---- Pass 4A & 4B: Light Denoise ----
-        cb.uPassDir[0] = 1.0f; cb.uPassDir[1] = 0.0f;
-        impl_->UpdateCB(cb);
-        impl_->DrawQuad(
-            impl_->psLightDenoise.Get(), w, h,
-            impl_->lightDenoiseH.rtv.Get(), nullptr,
-            impl_->lightRaw.srv.Get(), impl_->depthV.srv.Get()
-        );
+                // ---- Pass 3: 44-Step Shadow Raymarch + Per-Light Shading ----
+                ctx->OMSetBlendState(impl_->bsOpaque.Get(), blendFactor, 0xFFFFFFFF);
+                impl_->UpdateCB(cb);
+                impl_->DrawQuad(
+                    impl_->psRelightRaw.Get(), w, h,
+                    impl_->lightRaw.rtv.Get(), nullptr,
+                    impl_->depthV.srv.Get(), impl_->normalRT.srv.Get(),
+                    (useProj && L.lightType == 3) ? impl_->projTex.srv.Get() : nullptr
+                );
 
-        cb.uPassDir[0] = 0.0f; cb.uPassDir[1] = 1.0f;
-        impl_->UpdateCB(cb);
-        impl_->DrawQuad(
-            impl_->psLightDenoise.Get(), w, h,
-            impl_->lightDenoiseV.rtv.Get(), nullptr,
-            impl_->lightDenoiseH.srv.Get(), impl_->depthV.srv.Get()
-        );
+                // ---- Pass 4A & 4B: Per-Light Depth-Aware Denoise + 1px AA ----
+                cb.uPassDir[0] = 1.0f; cb.uPassDir[1] = 0.0f;
+                impl_->UpdateCB(cb);
+                impl_->DrawQuad(
+                    impl_->psLightDenoise.Get(), w, h,
+                    impl_->lightDenoiseH.rtv.Get(), nullptr,
+                    impl_->lightRaw.srv.Get(), impl_->depthV.srv.Get()
+                );
 
-        // ---- Pass 5: Anime Luma-Matte Shade Compose (MRT: hdr + lightPass) ----
-        impl_->DrawQuad(
-            impl_->psShadeCompose.Get(), w, h,
-            impl_->hdrRT.rtv.Get(), impl_->lightPassRT.rtv.Get(),
-            impl_->inputTex.srv.Get(), impl_->depthV.srv.Get(), impl_->lightDenoiseV.srv.Get()
-        );
+                cb.uPassDir[0] = 0.0f; cb.uPassDir[1] = 1.0f;
+                impl_->UpdateCB(cb);
+                impl_->DrawQuad(
+                    impl_->psLightDenoise.Get(), w, h,
+                    impl_->lightDenoiseV.rtv.Get(), nullptr,
+                    impl_->lightDenoiseH.srv.Get(), impl_->depthV.srv.Get()
+                );
+
+                // ---- Pass 5: Anime Luma-Matte Shade Compose (Opaque on 1st light, Additive HDR on 2nd/3rd!) ----
+                ctx->OMSetBlendState((idx == 0) ? impl_->bsOpaque.Get() : impl_->bsAdditive.Get(), blendFactor, 0xFFFFFFFF);
+                impl_->DrawQuad(
+                    impl_->psShadeCompose.Get(), w, h,
+                    impl_->hdrRT.rtv.Get(), impl_->lightPassRT.rtv.Get(),
+                    impl_->inputTex.srv.Get(), impl_->depthV.srv.Get(), impl_->lightDenoiseV.srv.Get()
+                );
+            }
+            ctx->OMSetBlendState(impl_->bsOpaque.Get(), blendFactor, 0xFFFFFFFF);
+        }
     }
 
     const bool needGlow = (params.viewMode == 0 || params.viewMode == 4);

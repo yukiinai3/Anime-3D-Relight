@@ -356,8 +356,8 @@ static bool DetectDepthRGPacked(const PF_EffectWorld* world, PF_PixelFormat fmt)
     return false;
 }
 
-// Reads the first active AE 3D Light layer in the parent composition (compatible AE 2021-2026+)
-static bool SampleFirstAE3DLight(
+// Reads up to 3 active AE 3D Light layers in the parent composition (compatible AE 2021-2026+)
+static bool SampleAE3DLights(
     PF_InData* in_data,
     int layerWidth,
     int layerHeight,
@@ -389,7 +389,8 @@ static bool SampleFirstAE3DLight(
     const float wF = static_cast<float>(std::max(1, layerWidth));
     const float hF = static_cast<float>(std::max(1, layerHeight));
 
-    for (A_long i = 0; i < numLayers; ++i) {
+    int found = 0;
+    for (A_long i = 0; i < numLayers && found < kMaxRelightLights; ++i) {
         AEGP_LayerH lh = nullptr;
         if (layerS->AEGP_GetCompLayerByIndex(compH, i, &lh) != A_Err_NONE || !lh) continue;
         AEGP_ObjectType objType = AEGP_ObjectType_NONE;
@@ -398,45 +399,58 @@ static bool SampleFirstAE3DLight(
         A_Boolean active = FALSE;
         if (layerS->AEGP_IsVideoActive(lh, AEGP_LTimeMode_CompTime, &compTime, &active) != A_Err_NONE || !active) continue;
 
+        AEGP_LightType ltype = AEGP_LightType_POINT;
+        if (lightS && lightS->AEGP_GetLightType(lh, &ltype) == A_Err_NONE) {
+            if (ltype == AEGP_LightType_AMBIENT) continue; // Skip ambient light so it doesn't consume a 3D light slot
+        }
+
+        RelightLightParams& slot = rp.lights[found];
+        slot.enabled = true;
+
         AEGP_StreamVal2 posVal = {};
         if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_POSITION, AEGP_LTimeMode_CompTime, &compTime, FALSE, &posVal, nullptr) == A_Err_NONE) {
             float nx = (static_cast<float>(posVal.three_d.x) / wF) * 2.0f - 1.0f;
             float ny = 1.0f - (static_cast<float>(posVal.three_d.y) / hF) * 2.0f;
             float nz = -static_cast<float>(posVal.three_d.z) / (hF * 0.65f);
-            rp.lightPos[0] = nx * aspect;
-            rp.lightPos[1] = ny;
-            rp.lightPos[2] = std::max(-0.5f, std::min(2.2f, nz));
+            slot.pos[0] = nx * aspect;
+            slot.pos[1] = ny;
+            slot.pos[2] = std::max(-0.6f, std::min(2.5f, nz));
         }
 
         AEGP_StreamVal2 colVal = {};
         if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_COLOR, AEGP_LTimeMode_CompTime, &compTime, FALSE, &colVal, nullptr) == A_Err_NONE) {
-            rp.lightColor[0] = static_cast<float>(colVal.color.redF);
-            rp.lightColor[1] = static_cast<float>(colVal.color.greenF);
-            rp.lightColor[2] = static_cast<float>(colVal.color.blueF);
+            slot.color[0] = static_cast<float>(colVal.color.redF);
+            slot.color[1] = static_cast<float>(colVal.color.greenF);
+            slot.color[2] = static_cast<float>(colVal.color.blueF);
         }
 
         AEGP_StreamVal2 intVal = {};
         if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_INTENSITY, AEGP_LTimeMode_CompTime, &compTime, FALSE, &intVal, nullptr) == A_Err_NONE) {
-            rp.lightIntensity = std::max(0.0f, static_cast<float>(intVal.one_d) * 0.024f);
+            slot.intensity = std::max(0.0f, static_cast<float>(intVal.one_d) * 0.024f);
         }
 
-        if (lightS) {
-            AEGP_LightType ltype = AEGP_LightType_POINT;
-            if (lightS->AEGP_GetLightType(lh, &ltype) == A_Err_NONE && ltype == AEGP_LightType_SPOT) {
-                if (rp.lightType == 0) rp.lightType = 1;
-                AEGP_StreamVal2 coneVal = {};
-                if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_ANGLE, AEGP_LTimeMode_CompTime, &compTime, FALSE, &coneVal, nullptr) == A_Err_NONE) {
-                    rp.spotAngleRad = std::max(5.0f, std::min(160.0f, static_cast<float>(coneVal.one_d) * 0.5f)) * kDeg2Rad;
-                }
-                AEGP_StreamVal2 feathVal = {};
-                if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_FEATHER, AEGP_LTimeMode_CompTime, &compTime, FALSE, &feathVal, nullptr) == A_Err_NONE) {
-                    rp.spotSoftness = Clamp01(static_cast<float>(feathVal.one_d) * 0.01f);
-                }
+        if (ltype == AEGP_LightType_SPOT) {
+            if (found > 0 || slot.lightType == 0) slot.lightType = 1;
+            AEGP_StreamVal2 coneVal = {};
+            if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_ANGLE, AEGP_LTimeMode_CompTime, &compTime, FALSE, &coneVal, nullptr) == A_Err_NONE) {
+                slot.spotAngleRad = std::max(5.0f, std::min(160.0f, static_cast<float>(coneVal.one_d) * 0.5f)) * kDeg2Rad;
             }
+            AEGP_StreamVal2 feathVal = {};
+            if (streamS->AEGP_GetLayerStreamValue(lh, AEGP_LayerStream_CONE_FEATHER, AEGP_LTimeMode_CompTime, &compTime, FALSE, &feathVal, nullptr) == A_Err_NONE) {
+                slot.spotSoftness = Clamp01(static_cast<float>(feathVal.one_d) * 0.01f);
+            }
+        } else if (found > 0) {
+            slot.lightType = 0; // Point light for slots 2 & 3 unless AE light is Spot
         }
-        return true;
+
+        ++found;
     }
-    return false;
+
+    if (found == 0) return false;
+    for (int k = found; k < kMaxRelightLights; ++k) {
+        rp.lights[k].enabled = false;
+    }
+    return true;
 }
 
 static PF_Err About(PF_InData* in_data, PF_OutData* out_data) {
@@ -486,9 +500,12 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(L(L"联动 AE 3D 灯光", "Use AE 3D Lights"), FALSE, PF_ParamFlag_NONE, ID_USE_AE_LIGHTS);
 
-    // ---- Light Group (expanded by default) ----
+    // ---- Light 1 Group (Key Light, expanded by default) ----
     AEFX_CLR_STRUCT(def);
-    PF_ADD_TOPICX(L(L"光源", "Light"), PF_ParamFlag_NONE, ID_LIGHT_GROUP_START);
+    PF_ADD_TOPICX(L(L"光源 1 (主光)", "Light 1 (Key)"), PF_ParamFlag_NONE, ID_LIGHT_GROUP_START);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"开启", "Enable"), TRUE, PF_ParamFlag_NONE, ID_LIGHT1_ENABLE);
 
     AEFX_CLR_STRUCT(def);
     def.param_type = PF_Param_POINT_3D;
@@ -513,6 +530,78 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
 
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_LIGHT_GROUP_END);
+
+    // ---- Light 2 Group (Fill Light, streamlined Point/Spot, collapsed by default) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPICX(L(L"光源 2 (补光)", "Light 2 (Fill)"), PF_ParamFlag_START_COLLAPSED, ID_LIGHT2_GROUP_START);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"开启", "Enable"), FALSE, PF_ParamFlag_NONE, ID_LIGHT2_ENABLE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(L(L"光源类型", "Light Type"), 2, 1,
+                 L(L"点光源|聚光灯", "Point|Spot"),
+                 ID_LIGHT2_TYPE);
+
+    AEFX_CLR_STRUCT(def);
+    def.param_type = PF_Param_POINT_3D;
+    PF_STRCPY(def.name, L(L"3D 位置", "Position (3D)"));
+    def.u.point3d_d.x_value = def.u.point3d_d.x_dephault = 78.0;
+    def.u.point3d_d.y_value = def.u.point3d_d.y_dephault = 38.0;
+    def.u.point3d_d.z_value = def.u.point3d_d.z_dephault = 26.0;
+    def.uu.id = ID_LIGHT2_POS_3D;
+    if ((err = PF_ADD_PARAM(in_data, -1, &def)) != PF_Err_NONE) return err;
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_COLOR(L(L"灯光颜色", "Color"), 255, 126, 182, ID_LIGHT2_COLOR);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"亮度", "Intensity"), 0.0f, 800.0f, 0.0f, 500.0f, 190.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT2_INTENSITY);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"衰减范围", "Falloff"), 0.0f, 1000.0f, 0.0f, 600.0f, 320.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT2_FALLOFF);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"聚光角度", "Cone Angle"), 6.0f, 150.0f, 10.0f, 140.0f, 52.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_LIGHT2_CONE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(ID_LIGHT2_GROUP_END);
+
+    // ---- Light 3 Group (Rim Light, streamlined Point/Spot, collapsed by default) ----
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPICX(L(L"光源 3 (轮廓光)", "Light 3 (Rim)"), PF_ParamFlag_START_COLLAPSED, ID_LIGHT3_GROUP_START);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"开启", "Enable"), FALSE, PF_ParamFlag_NONE, ID_LIGHT3_ENABLE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(L(L"光源类型", "Light Type"), 2, 1,
+                 L(L"点光源|聚光灯", "Point|Spot"),
+                 ID_LIGHT3_TYPE);
+
+    AEFX_CLR_STRUCT(def);
+    def.param_type = PF_Param_POINT_3D;
+    PF_STRCPY(def.name, L(L"3D 位置", "Position (3D)"));
+    def.u.point3d_d.x_value = def.u.point3d_d.x_dephault = 50.0;
+    def.u.point3d_d.y_value = def.u.point3d_d.y_dephault = 36.0;
+    def.u.point3d_d.z_value = def.u.point3d_d.z_dephault = -10.0;
+    def.uu.id = ID_LIGHT3_POS_3D;
+    if ((err = PF_ADD_PARAM(in_data, -1, &def)) != PF_Err_NONE) return err;
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_COLOR(L(L"灯光颜色", "Color"), 255, 184, 92, ID_LIGHT3_COLOR);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"亮度", "Intensity"), 0.0f, 800.0f, 0.0f, 500.0f, 220.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT3_INTENSITY);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"衰减范围", "Falloff"), 0.0f, 1000.0f, 0.0f, 600.0f, 220.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_LIGHT3_FALLOFF);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"聚光角度", "Cone Angle"), 6.0f, 150.0f, 10.0f, 140.0f, 52.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_LIGHT3_CONE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(ID_LIGHT3_GROUP_END);
 
     // ---- Look Group (expanded by default) ----
     AEFX_CLR_STRUCT(def);
@@ -554,6 +643,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
 
     PF_ADD_FLOAT_SLIDERX(L(L"边缘逆光", "Rim Light"), 0.0f, 150.0f, 0.0f, 100.0f, 35.0f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_RIM_LIGHT);
+
+    PF_ADD_FLOAT_SLIDERX(L(L"轮廓锐利度", "Rim Sharpness"), 0.0f, 100.0f, 0.0f, 100.0f, 75.0f,
+                         PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_RIM_SHARPNESS);
 
     PF_ADD_FLOAT_SLIDERX(L(L"条纹密度", "Stripe Density"), 1.0f, 24.0f, 1.0f, 18.0f, 5.5f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_STRIPE_DENSITY);
@@ -660,20 +752,40 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
     };
 
     ParamHolder pView, pMode, pUseAELights;
-    ParamHolder pPos3D, pColor, pIntensity, pFalloff, pAngleScale;
+    ParamHolder pL1Enable, pPos3D, pColor, pIntensity, pFalloff, pAngleScale;
+    ParamHolder pL2Enable, pL2Type, pL2Pos3D, pL2Color, pL2Intensity, pL2Falloff, pL2Cone;
+    ParamHolder pL3Enable, pL3Type, pL3Pos3D, pL3Color, pL3Intensity, pL3Falloff, pL3Cone;
     ParamHolder pRelief, pShadow, pAmbient, pGlow;
-    ParamHolder pDepthSmooth, pLightBlur, pShadowSoft, pContrast, pTint, pRim;
+    ParamHolder pDepthSmooth, pLightBlur, pShadowSoft, pContrast, pTint, pRim, pRimSharp;
     ParamHolder pStripeDensity, pPatternAngle, pSourceOrb, pMeshYaw, pMeshPitch, pDepthCacheId;
 
     if (!err) {
         ERR(pView.Checkout(in_data, A3DR_VIEW));
         ERR(pMode.Checkout(in_data, A3DR_MODE));
         ERR(pUseAELights.Checkout(in_data, A3DR_USE_AE_LIGHTS));
+        ERR(pL1Enable.Checkout(in_data, A3DR_LIGHT1_ENABLE));
         ERR(pPos3D.Checkout(in_data, A3DR_LIGHT_POS_3D));
         ERR(pColor.Checkout(in_data, A3DR_LIGHT_COLOR));
         ERR(pIntensity.Checkout(in_data, A3DR_LIGHT_INTENSITY));
         ERR(pFalloff.Checkout(in_data, A3DR_LIGHT_FALLOFF));
         ERR(pAngleScale.Checkout(in_data, A3DR_ANGLE_SCALE));
+
+        ERR(pL2Enable.Checkout(in_data, A3DR_LIGHT2_ENABLE));
+        ERR(pL2Type.Checkout(in_data, A3DR_LIGHT2_TYPE));
+        ERR(pL2Pos3D.Checkout(in_data, A3DR_LIGHT2_POS_3D));
+        ERR(pL2Color.Checkout(in_data, A3DR_LIGHT2_COLOR));
+        ERR(pL2Intensity.Checkout(in_data, A3DR_LIGHT2_INTENSITY));
+        ERR(pL2Falloff.Checkout(in_data, A3DR_LIGHT2_FALLOFF));
+        ERR(pL2Cone.Checkout(in_data, A3DR_LIGHT2_CONE));
+
+        ERR(pL3Enable.Checkout(in_data, A3DR_LIGHT3_ENABLE));
+        ERR(pL3Type.Checkout(in_data, A3DR_LIGHT3_TYPE));
+        ERR(pL3Pos3D.Checkout(in_data, A3DR_LIGHT3_POS_3D));
+        ERR(pL3Color.Checkout(in_data, A3DR_LIGHT3_COLOR));
+        ERR(pL3Intensity.Checkout(in_data, A3DR_LIGHT3_INTENSITY));
+        ERR(pL3Falloff.Checkout(in_data, A3DR_LIGHT3_FALLOFF));
+        ERR(pL3Cone.Checkout(in_data, A3DR_LIGHT3_CONE));
+
         ERR(pRelief.Checkout(in_data, A3DR_RELIEF_DEPTH));
         ERR(pShadow.Checkout(in_data, A3DR_SHADOW_STRENGTH));
         ERR(pAmbient.Checkout(in_data, A3DR_AMBIENT));
@@ -684,6 +796,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         ERR(pContrast.Checkout(in_data, A3DR_LIGHT_CONTRAST));
         ERR(pTint.Checkout(in_data, A3DR_COLOR_TINT));
         ERR(pRim.Checkout(in_data, A3DR_RIM_LIGHT));
+        ERR(pRimSharp.Checkout(in_data, A3DR_RIM_SHARPNESS));
         ERR(pStripeDensity.Checkout(in_data, A3DR_STRIPE_DENSITY));
         ERR(pPatternAngle.Checkout(in_data, A3DR_PATTERN_ANGLE));
         ERR(pSourceOrb.Checkout(in_data, A3DR_SOURCE_ORB));
@@ -722,38 +835,76 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         const float aspect = static_cast<float>(w) / static_cast<float>(h);
 
         RelightParams rp;
-        rp.viewMode  = std::max(0, std::min(4, static_cast<int32_t>(pView.def.u.pd.value - 1)));
-        rp.lightType = std::max(0, std::min(3, static_cast<int32_t>(pMode.def.u.pd.value - 1)));
+        rp.viewMode = std::max(0, std::min(4, static_cast<int32_t>(pView.def.u.pd.value - 1)));
 
         // AE PF_Param_POINT_3D values are ALREADY downsampled to match (w, h) in SmartRender!
         // Positive +Z = in front of character toward camera (matches Web Studio Z: +0.36 -> +1.5); negative -Z = behind character!
         const float wF = static_cast<float>(std::max(1, w));
         const float hF = static_cast<float>(std::max(1, h));
-        float nx = (static_cast<float>(pPos3D.def.u.point3d_d.x_value) / wF) * 2.0f - 1.0f;
-        float ny = 1.0f - (static_cast<float>(pPos3D.def.u.point3d_d.y_value) / hF) * 2.0f;
-        float nz = static_cast<float>(pPos3D.def.u.point3d_d.z_value) / (hF * 0.65f);
-        rp.lightPos[0] = nx * aspect;
-        rp.lightPos[1] = ny;
-        rp.lightPos[2] = std::max(-0.6f, std::min(2.5f, nz));
+        auto fillLightPos = [&](const PF_Point3DDef& pt, float outPos[3]) {
+            float nx = (static_cast<float>(pt.x_value) / wF) * 2.0f - 1.0f;
+            float ny = 1.0f - (static_cast<float>(pt.y_value) / hF) * 2.0f;
+            float nz = static_cast<float>(pt.z_value) / (hF * 0.65f);
+            outPos[0] = nx * aspect;
+            outPos[1] = ny;
+            outPos[2] = std::max(-0.6f, std::min(2.5f, nz));
+        };
+
+        // Light 1 (Key — supports Point / Spot / Stripe / Layer Projection)
+        {
+            auto& L1 = rp.lights[0];
+            L1.enabled   = (pL1Enable.def.u.bd.value != 0);
+            L1.lightType = std::max(0, std::min(3, static_cast<int32_t>(pMode.def.u.pd.value - 1)));
+            fillLightPos(pPos3D.def.u.point3d_d, L1.pos);
+            L1.color[0]  = static_cast<float>(pColor.def.u.cd.value.red)   / 255.0f;
+            L1.color[1]  = static_cast<float>(pColor.def.u.cd.value.green) / 255.0f;
+            L1.color[2]  = static_cast<float>(pColor.def.u.cd.value.blue)  / 255.0f;
+            L1.intensity = static_cast<float>(pIntensity.def.u.fs_d.value) * 0.01f;
+            L1.falloff   = static_cast<float>(pFalloff.def.u.fs_d.value)   * 0.01f;
+            const float angleScaleVal = static_cast<float>(pAngleScale.def.u.fs_d.value);
+            L1.spotAngleRad = std::max(6.0f, std::min(150.0f, angleScaleVal)) * 0.5f * kDeg2Rad;
+            L1.spotSoftness = 0.45f;
+            L1.stripeWidth  = Clamp01(angleScaleVal * 0.008f);
+            L1.goboScale    = std::max(0.15f, angleScaleVal * 0.012f);
+        }
+
+        // Light 2 (Fill — streamlined Point / Spot)
+        {
+            auto& L2 = rp.lights[1];
+            L2.enabled      = (pL2Enable.def.u.bd.value != 0);
+            L2.lightType    = std::max(0, std::min(1, static_cast<int32_t>(pL2Type.def.u.pd.value - 1)));
+            fillLightPos(pL2Pos3D.def.u.point3d_d, L2.pos);
+            L2.color[0]     = static_cast<float>(pL2Color.def.u.cd.value.red)   / 255.0f;
+            L2.color[1]     = static_cast<float>(pL2Color.def.u.cd.value.green) / 255.0f;
+            L2.color[2]     = static_cast<float>(pL2Color.def.u.cd.value.blue)  / 255.0f;
+            L2.intensity    = static_cast<float>(pL2Intensity.def.u.fs_d.value) * 0.01f;
+            L2.falloff      = static_cast<float>(pL2Falloff.def.u.fs_d.value)   * 0.01f;
+            const float cone2 = static_cast<float>(pL2Cone.def.u.fs_d.value);
+            L2.spotAngleRad = std::max(6.0f, std::min(150.0f, cone2)) * 0.5f * kDeg2Rad;
+            L2.spotSoftness = 0.45f;
+        }
+
+        // Light 3 (Rim — streamlined Point / Spot)
+        {
+            auto& L3 = rp.lights[2];
+            L3.enabled      = (pL3Enable.def.u.bd.value != 0);
+            L3.lightType    = std::max(0, std::min(1, static_cast<int32_t>(pL3Type.def.u.pd.value - 1)));
+            fillLightPos(pL3Pos3D.def.u.point3d_d, L3.pos);
+            L3.color[0]     = static_cast<float>(pL3Color.def.u.cd.value.red)   / 255.0f;
+            L3.color[1]     = static_cast<float>(pL3Color.def.u.cd.value.green) / 255.0f;
+            L3.color[2]     = static_cast<float>(pL3Color.def.u.cd.value.blue)  / 255.0f;
+            L3.intensity    = static_cast<float>(pL3Intensity.def.u.fs_d.value) * 0.01f;
+            L3.falloff      = static_cast<float>(pL3Falloff.def.u.fs_d.value)   * 0.01f;
+            const float cone3 = static_cast<float>(pL3Cone.def.u.fs_d.value);
+            L3.spotAngleRad = std::max(6.0f, std::min(150.0f, cone3)) * 0.5f * kDeg2Rad;
+            L3.spotSoftness = 0.45f;
+        }
 
         // Full-res dimensions still needed for AEGP 3D Light world coordinates (which are always comp full-res!)
         const float dsX = (in_data->downsample_x.den > 0) ? (static_cast<float>(in_data->downsample_x.num) / static_cast<float>(in_data->downsample_x.den)) : 1.0f;
         const float dsY = (in_data->downsample_y.den > 0) ? (static_cast<float>(in_data->downsample_y.num) / static_cast<float>(in_data->downsample_y.den)) : 1.0f;
         const float fullW = wF / std::max(0.01f, dsX);
         const float fullH = hF / std::max(0.01f, dsY);
-
-        rp.lightColor[0] = static_cast<float>(pColor.def.u.cd.value.red)   / 255.0f;
-        rp.lightColor[1] = static_cast<float>(pColor.def.u.cd.value.green) / 255.0f;
-        rp.lightColor[2] = static_cast<float>(pColor.def.u.cd.value.blue)  / 255.0f;
-
-        rp.lightIntensity = static_cast<float>(pIntensity.def.u.fs_d.value) * 0.01f;
-        rp.lightFalloff   = static_cast<float>(pFalloff.def.u.fs_d.value)   * 0.01f;
-
-        const float angleScaleVal = static_cast<float>(pAngleScale.def.u.fs_d.value);
-        rp.spotAngleRad   = std::max(6.0f, std::min(150.0f, angleScaleVal)) * 0.5f * kDeg2Rad;
-        rp.spotSoftness   = 0.45f;
-        rp.stripeWidth    = Clamp01(angleScaleVal * 0.008f);
-        rp.goboScale      = std::max(0.15f, angleScaleVal * 0.012f);
 
         rp.reliefScale    = static_cast<float>(pRelief.def.u.fs_d.value) * 0.01f;
         rp.shadowStrength = static_cast<float>(pShadow.def.u.fs_d.value) * 0.01f;
@@ -766,6 +917,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         rp.lightContrast  = static_cast<float>(pContrast.def.u.fs_d.value) * 0.01f;
         rp.tintStrength   = static_cast<float>(pTint.def.u.fs_d.value) * 0.01f;
         rp.rimStrength    = static_cast<float>(pRim.def.u.fs_d.value) * 0.01f;
+        rp.rimSharpness   = Clamp01(static_cast<float>(pRimSharp.def.u.fs_d.value) * 0.01f);
 
         rp.stripeFreq     = static_cast<float>(pStripeDensity.def.u.fs_d.value);
         const float patDeg = static_cast<float>(pPatternAngle.def.u.ad.value) / 65536.0f;
@@ -776,7 +928,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         rp.meshPitchDeg   = static_cast<float>(pMeshPitch.def.u.fs_d.value);
 
         if (pUseAELights.def.u.bd.value != 0) {
-            SampleFirstAE3DLight(in_data, static_cast<int>(fullW), static_cast<int>(fullH), rp);
+            SampleAE3DLights(in_data, static_cast<int>(fullW), static_cast<int>(fullH), rp);
         }
 
         AEBufferView inView = { input_world->data, w, h, input_world->rowbytes, BpcFromPixelFormat(inFmt) };

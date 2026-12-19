@@ -22,25 +22,31 @@ struct AEOutBufferView {
     int       offsetY  = 0; // source pixel Y corresponding to dst Y=0
 };
 
+static constexpr int kMaxRelightLights = 3;
+
+struct RelightLightParams {
+    bool    enabled      = false;
+    int32_t lightType    = 0;     // 0=Point, 1=Spot, 2=Stripe, 3=LayerProjection
+    float   pos[3]       = { -0.18f, -0.25f, 0.36f };
+    float   intensity    = 2.55f;
+    float   color[3]     = { 0.533f, 0.80f, 1.0f };
+    float   falloff      = 3.60f;
+    float   spotAngleRad = 0.45f;
+    float   spotSoftness = 0.45f;
+    float   stripeWidth  = 0.40f;
+    float   goboScale    = 1.15f;
+};
+
 struct RelightParams {
     int32_t viewMode        = 0;     // 0=Final, 1=LightPass, 2=Depth, 3=Normal, 4=Mesh3D
-    int32_t lightType       = 0;     // 0=Point, 1=Spot, 2=Stripe, 3=LayerProjection
     bool    hasDepth        = false;
     bool    hasProjection   = false;
     int32_t depthMode       = 0;     // 0=AE grayscale, 1=AE RG-packed PNG, 2=native R16_UNORM (.a3d cache)
 
-    float   lightPos[3]     = { -0.18f, -0.25f, 0.36f };
-    float   lightIntensity  = 2.55f;
-    float   lightColor[3]   = { 0.533f, 0.80f, 1.0f };
-    float   lightFalloff    = 3.60f;
+    RelightLightParams lights[kMaxRelightLights];
 
-    float   spotAngleRad    = 0.45f;
-    float   spotSoftness    = 0.40f;
     float   stripeFreq      = 5.5f;
     float   stripeAngleRad  = -0.42f;
-    float   stripeWidth     = 0.40f;
-
-    float   goboScale       = 1.15f;
     float   goboAngleRad    = 0.0f;
     bool    showSourceOrb   = true;
 
@@ -55,6 +61,7 @@ struct RelightParams {
     float   tintStrength    = 0.68f;
     float   ambientBase     = 0.08f;
     float   rimStrength     = 0.35f;
+    float   rimSharpness    = 0.75f;
 
     float   glowIntensity   = 1.05f;
     float   glowSpread      = 1.25f;

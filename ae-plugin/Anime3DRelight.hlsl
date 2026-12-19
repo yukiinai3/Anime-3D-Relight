@@ -67,6 +67,14 @@ cbuffer RelightCB : register(b0) {
     float2 uDepthSize;       // Depth texture dimensions for GPU RG-packed bilinear unpack
     int    uDepthMode;       // 0 = AE grayscale, 1 = AE RG-packed PNG, 2 = native R16_UNORM (.a3d cache!)
     int    uSwizzleOutput;   // 1 = write AE ARGB order directly (a, r, g, b)
+
+    int    uLightPassMode;      // 0=First light + ambient, 1=Additive light only, 2=Ambient only (0 lights)
+    int    uActiveLightCount;
+    float  uRimSharpness;       // 0.0 (soft dreamy rim) .. 1.0 (razor-sharp cel rim)
+    float  uPadMulti;
+
+    float4 uAllLightPos[3];     // xyz = pos, w = enabled (1.0 / 0.0)
+    float4 uAllLightColor[3];   // rgb = color, a = intensity
 };
 
 Texture2D tTex0 : register(t0);
@@ -434,11 +442,13 @@ float4 PS_RelightRaw(VSOut inp) : SV_TARGET {
         diffuse = lerp(diffuse, max(wrapLambert, 0.45), 0.55);
     }
 
-    // Anti-Aliased Multi-Tap Silhouette Rim Light (eliminates jagged cyan stair-stepping along lit cheek/nose edges!)
+    // 1. Directional Front/Side Silhouette Rim Light (responds smoothly to Rim Sharpness!)
+    float sRim = saturate(uRimSharpness);
     float2 rimDir = normalize(float2(L.x, -L.y) + float2(1e-4, 0.0));
     float2 rimPerp = float2(-rimDir.y, rimDir.x);
-    float2 rimBase = rimDir * (6.0 / min(uResolution.x, 1280.0)) * float2(1.0, uAspect);
-    float2 perpStep = rimPerp * (2.2 / min(uResolution.x, 1280.0)) * float2(1.0, uAspect);
+    float sidePx = lerp(8.0, 3.2, sRim);
+    float2 rimBase = rimDir * (sidePx / min(uResolution.x, 1280.0)) * float2(1.0, uAspect);
+    float2 perpStep = rimPerp * (lerp(2.8, 1.4, sRim) / min(uResolution.x, 1280.0)) * float2(1.0, uAspect);
 
     float dN0 = tTex0.Sample(sLinear, clamp(uv + rimBase, 0.001, 0.999)).r;
     float dN1 = tTex0.Sample(sLinear, clamp(uv + rimBase * 0.55, 0.001, 0.999)).r;
@@ -446,11 +456,65 @@ float4 PS_RelightRaw(VSOut inp) : SV_TARGET {
     float dN3 = tTex0.Sample(sLinear, clamp(uv + rimBase - perpStep, 0.001, 0.999)).r;
     float dNeighbor = (dN0 * 0.35 + dN1 * 0.25 + dN2 * 0.20 + dN3 * 0.20);
 
-    float trueSilhouetteEdge = smoothstep(0.055, 0.20, depthEdge - dNeighbor);
+    float trueSilhouetteEdge = smoothstep(lerp(0.045, 0.068, sRim), lerp(0.22, 0.145, sRim), depthEdge - dNeighbor);
     float rim = trueSilhouetteEdge * uRimStrength * beamMask * (0.4 + 0.6 * shadow);
 
+    // 2. Adjustable 360-degree Backlight Silhouette Rim (0% = soft cinematic glow .. 75% = crisp cel .. 100% = razor hairline!)
+    float zBehind = P.z - Lpos.z;
+    float backFactor = smoothstep(-0.04, 0.14, zBehind);
+    float backRim = 0.0;
+    if (backFactor > 0.001 && uRimStrength > 0.001 && (uLightType == 0 || uLightType == 1)) {
+        static const float2 BDIRS[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
+        };
+        float normPx = 1.0 / min(uResolution.x, 1280.0);
+        float sCurve = pow(sRim, 0.75);
+        float r1Px = lerp(3.6, 1.15, sCurve);
+        float r2Px = lerp(8.5, 2.00, sCurve);
+        float2 rTight = float2(r1Px * normPx, r1Px * normPx * uAspect);
+        float2 rCrisp = float2(r2Px * normPx, r2Px * normPx * uAspect);
+
+        float maxDrop1 = 0.0, sumDrop1 = 0.0;
+        float maxDrop2 = 0.0, sumDrop2 = 0.0;
+        [unroll]
+        for (int bi = 0; bi < 8; bi++) {
+            float d1 = tTex0.Sample(sLinear, clamp(uv + BDIRS[bi] * rTight, 0.001, 0.999)).r;
+            float d2 = tTex0.Sample(sLinear, clamp(uv + BDIRS[bi] * rCrisp, 0.001, 0.999)).r;
+            float drop1 = max(depthEdge - d1, 0.0);
+            float drop2 = max(depthEdge - d2, 0.0);
+            maxDrop1 = max(maxDrop1, drop1);
+            sumDrop1 += drop1;
+            maxDrop2 = max(maxDrop2, drop2);
+            sumDrop2 += drop2;
+        }
+        float edge1 = smoothstep(lerp(0.040, 0.068, sRim), lerp(0.210, 0.138, sRim), lerp(maxDrop1, sumDrop1 * 0.34, 0.30));
+        float edge2 = smoothstep(lerp(0.050, 0.088, sRim), lerp(0.240, 0.165, sRim), lerp(maxDrop2, sumDrop2 * 0.34, 0.30));
+        float outerW = lerp(0.55, 0.16, sCurve);
+        float edgePow = lerp(0.95, 1.60, sRim);
+        float silRim = pow(saturate(edge1 * 0.95 + edge2 * outerW), edgePow);
+
+        // Soft grazing Fresnel wrap only appears at lower Rim Sharpness (< 65%) for dreamy atmospheric look
+        float softWrapAmt = saturate((0.65 - sRim) / 0.65);
+        float fgMask = smoothstep(0.24, 0.45, depthEdge);
+        float fresnelWrap = pow(saturate(1.0 - max(N.z, 0.0)), 2.2) * fgMask * (0.28 * softWrapAmt);
+
+        // Backlight reach attenuation (respects Spot cone when Spot mode is selected)
+        float backAtten = 1.0 / (1.0 + dist * dist * uLightFalloff * 0.72);
+        if (uLightType == 1) {
+            float3 spotDir = float3(0.0, 0.0, -1.0);
+            float cosTheta = dot(-L, spotDir);
+            float outerCos = cos(uSpotAngle);
+            float innerCos = cos(uSpotAngle * (1.0 - clamp(uSpotSoftness, 0.05, 0.95)));
+            backAtten *= smoothstep(outerCos, innerCos, cosTheta);
+        }
+
+        float rimGain = lerp(2.35, 1.95, sRim);
+        backRim = (silRim + fresnelWrap * (0.35 + 0.65 * edge2)) * backFactor * backAtten * (uRimStrength * rimGain);
+    }
+
     float matteLight = diffuse * shadow * beamMask * ao * uLightIntensity;
-    return float4(matteLight, rim * uLightIntensity, 0.0, shadow);
+    return float4(matteLight, rim * uLightIntensity, backRim * uLightIntensity, shadow);
 }
 
 // ============================================================================
@@ -474,6 +538,10 @@ float4 PS_LightDenoise(VSOut inp) : SV_TARGET {
     float4 sum = centerL;
     float wSum = 1.0;
 
+    // Keep backRim (channel B) RAZOR-SHARP! Only apply 1-pixel native anti-aliasing (bypass wide 12px shadow blur!)
+    float rimSum = centerL.b;
+    float rimWSum = 1.0;
+
     // 1-pixel native silhouette Anti-Aliasing taps (smooths jagged 1-bit depth boundaries into cinema-grade AA!)
     [unroll]
     for (int aa = -1; aa <= 1; aa += 2) {
@@ -484,6 +552,11 @@ float4 PS_LightDenoise(VSOut inp) : SV_TARGET {
         float aaW = lerp(0.18, 0.65, exp(-((aaD - centerD) * (aaD - centerD)) * inv2D));
         sum += aaL * aaW;
         wSum += aaW;
+
+        // Tight 1px sub-pixel AA for backlight cel rim (eliminates stair-stepping while keeping edge razor-crisp!)
+        float rimAAW = lerp(0.16, 0.32, exp(-((aaD - centerD) * (aaD - centerD)) * inv2D));
+        rimSum += aaL.b * rimAAW;
+        rimWSum += rimAAW;
     }
 
     [unroll(25)]
@@ -501,7 +574,12 @@ float4 PS_LightDenoise(VSOut inp) : SV_TARGET {
         wSum += w;
     }
 
-    return sum / max(wSum, 1e-5);
+    float4 result = sum / max(wSum, 1e-5);
+    float sharpRim = rimSum / max(rimWSum, 1e-5);
+    // Above 65% sharpness: pure 1px AA crisp cel rim; below 65%: smoothly blends in cinematic softness!
+    float softMix = saturate((0.65 - uRimSharpness) / 0.65);
+    result.b = lerp(sharpRim, result.b, softMix * softMix);
+    return result;
 }
 
 // ============================================================================
@@ -517,16 +595,24 @@ ShadeOut PS_ShadeCompose(VSOut inp) {
     float4 src = sampleAEInput(uv);
     float3 albedo = src.rgb;
     float depth = tTex1.Sample(sLinear, uv).r;
-    float4 L = tTex2.Sample(sLinear, uv);
-
-    float shapedLight = pow(max(L.r, 0.0), uLightContrast);
-    float rim = L.g;
-
-    float luma = dot(albedo, float3(0.299, 0.587, 0.114));
-    float inkPreserve = smoothstep(0.06, 0.26, luma);
 
     float depthMatte = smoothstep(0.08, 0.55, depth);
     float3 baseDark = albedo * uAmbientBase * lerp(0.04, 1.0, depthMatte);
+
+    ShadeOut o;
+    if (uLightPassMode == 2) {
+        o.hdr = float4(baseDark, src.a);
+        o.lightPass = float4(0.0, 0.0, 0.0, src.a);
+        return o;
+    }
+
+    float4 L = tTex2.Sample(sLinear, uv);
+    float shapedLight = pow(max(L.r, 0.0), uLightContrast);
+    float rim = L.g;
+    float backRim = max(L.b, 0.0);
+
+    float luma = dot(albedo, float3(0.299, 0.587, 0.114));
+    float inkPreserve = smoothstep(0.06, 0.26, luma);
 
     float3 monoTinted = lerp(
         uLightColor * 0.18,
@@ -539,7 +625,14 @@ ShadeOut PS_ShadeCompose(VSOut inp) {
     float3 litColor = gradedAlbedo * lerp(float3(1.0, 1.0, 1.0), uLightColor * 1.15, 0.55) * shapedLight;
     litColor += uLightColor * (rim * 0.75) * inkPreserve;
 
-    float3 hdr = baseDark + litColor;
+    // Crisp cel-anime backlight silhouette rim (sharp core, clean color, zero foggy smear!)
+    if (backRim > 0.0005) {
+        float3 rimTint = lerp(uLightColor * 1.12, float3(1.0, 1.0, 1.0), saturate(backRim * 0.25));
+        float backInk = lerp(0.82, 1.0, inkPreserve);
+        litColor += rimTint * (backRim * 0.95) * backInk;
+    }
+
+    float3 hdr = (uLightPassMode == 0) ? (baseDark + litColor) : litColor;
 
     if (uShowSourceOrb == 1 && uLightType == 0) {
         float3 P = uvDepthToPos(uv, depth);
@@ -550,10 +643,10 @@ ShadeOut PS_ShadeCompose(VSOut inp) {
         hdr += (float3(1.0, 1.0, 1.0) * orbCore * 2.2 + uLightColor * orbHalo * 1.1) * orbVis * clamp(uLightIntensity * 0.45, 0.35, 1.6);
     }
 
-    ShadeOut o;
-    o.hdr = float4(hdr, src.a);
-    float lp = saturate(shapedLight + rim * 0.35);
-    o.lightPass = float4(lp, lp, lp, src.a);
+    float outA = (uLightPassMode == 0) ? src.a : 0.0;
+    float lp = max(shapedLight + rim * 0.35 + backRim * 0.75, 0.0);
+    o.hdr = float4(hdr, outA);
+    o.lightPass = float4(lp, lp, lp, outA);
     return o;
 }
 
@@ -605,7 +698,7 @@ float4 PS_Composite(VSOut inp) : SV_TARGET {
     float alpha = sampleAEInput(uv).a;
 
     if (uViewMode == 1) {
-        float lp = tTex3.Sample(sLinear, uv).r;
+        float lp = saturate(tTex3.Sample(sLinear, uv).r);
         float v = pow(max(lp, 0.0), 0.92);
         return packAEOutput(float4(v, v, v, alpha));
     }
@@ -662,7 +755,12 @@ float4 PS_Mesh3D(MeshOut inp) : SV_TARGET {
     float clay = 0.25 + 0.75 * max(dot(N, normalize(float3(0.3, 0.5, 0.8))), 0.0);
 
     float3 col = lerp(relit, float3(0.45, 0.75, 1.0) * clay, lineMask * 0.18);
-    float dL = length(inp.worldPos - uLightPos);
-    col += uLightColor * exp(-dL * dL * 18.0) * 0.28;
+    [unroll]
+    for (int li = 0; li < 3; li++) {
+        if (uAllLightPos[li].w > 0.5) {
+            float dL = length(inp.worldPos - uAllLightPos[li].xyz);
+            col += uAllLightColor[li].rgb * exp(-dL * dL * 18.0) * 0.28;
+        }
+    }
     return packAEOutput(float4(col, 1.0));
 }

@@ -271,29 +271,54 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       return A3DR_toJSON({ ok: false, error: "未检测到 Anime3DRelight.aex，请重启 AE 后重试" });
     }
 
-    // Language-independent 1-based property indices (works identically in Chinese & English UI!)
-    // 1=View, 2=Mode, 3=DepthLayer, 4=ProjLayer, 5=UseAELights, 7=Pos3D, 8=Color, 9=Intensity, 10=Falloff, 11=AngleScale
-    // 14=3DDepth, 15=Shadow, 16=Ambient, 17=Glow, 20=DepthSmooth, 21=LightBlur, 22=ShadowSoft, 23=Contrast, 24=ColorTint
-    // 25=RimLight, 26=StripeDensity, 27=PatternAngle, 28=SourceOrb, 31=DepthCacheID
-    fx.property(31).setValue(depthCacheId);
+    // Language-independent 1-based property indices (supports v1.1.1 53-prop, v1.1.0 52-prop, and legacy v1.0 33-prop .aex)
+    var P;
+    if (fx.numProperties >= 53) {
+      P = {
+        mode: 2, projLayer: 4, useAeLights: 5,
+        l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
+        relief: 33, shadow: 34, ambient: 35, glow: 36,
+        depthSmooth: 39, lightBlur: 40, shadowSoft: 41, contrast: 42, colorTint: 43,
+        rimLight: 44, rimSharp: 45, stripeDensity: 46, patternAngle: 47, sourceOrb: 48, depthCacheId: 51
+      };
+    } else if (fx.numProperties >= 50) {
+      P = {
+        mode: 2, projLayer: 4, useAeLights: 5,
+        l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
+        relief: 33, shadow: 34, ambient: 35, glow: 36,
+        depthSmooth: 39, lightBlur: 40, shadowSoft: 41, contrast: 42, colorTint: 43,
+        rimLight: 44, rimSharp: 0, stripeDensity: 45, patternAngle: 46, sourceOrb: 47, depthCacheId: 50
+      };
+    } else {
+      P = {
+        mode: 2, projLayer: 4, useAeLights: 5,
+        l1Enable: 0, color: 8, intensity: 9, falloff: 10, angleScale: 11,
+        relief: 14, shadow: 15, ambient: 16, glow: 17,
+        depthSmooth: 20, lightBlur: 21, shadowSoft: 22, contrast: 23, colorTint: 24,
+        rimLight: 25, rimSharp: 0, stripeDensity: 26, patternAngle: 27, sourceOrb: 28, depthCacheId: 31
+      };
+    }
+
+    fx.property(P.depthCacheId).setValue(depthCacheId);
+    if (P.l1Enable > 0) fx.property(P.l1Enable).setValue(1);
 
     if (presetMode === "text_projection") {
-      fx.property(2).setValue(4);
-      fx.property(8).setValue([0.463, 0.769, 1.0, 1.0]);
-      fx.property(9).setValue(265);
-      fx.property(10).setValue(140);
-      fx.property(11).setValue(54);
-      fx.property(27).setValue(0);
-      fx.property(14).setValue(65);
-      fx.property(15).setValue(88);
-      fx.property(16).setValue(9);
-      fx.property(17).setValue(110);
-      fx.property(20).setValue(75);
-      fx.property(21).setValue(35);
-      fx.property(22).setValue(32);
-      fx.property(23).setValue(118);
-      fx.property(24).setValue(74);
-      fx.property(28).setValue(0);
+      fx.property(P.mode).setValue(4);
+      fx.property(P.color).setValue([0.463, 0.769, 1.0, 1.0]);
+      fx.property(P.intensity).setValue(265);
+      fx.property(P.falloff).setValue(140);
+      fx.property(P.angleScale).setValue(54);
+      fx.property(P.patternAngle).setValue(0);
+      fx.property(P.relief).setValue(65);
+      fx.property(P.shadow).setValue(88);
+      fx.property(P.ambient).setValue(9);
+      fx.property(P.glow).setValue(110);
+      fx.property(P.depthSmooth).setValue(75);
+      fx.property(P.lightBlur).setValue(35);
+      fx.property(P.shadowSoft).setValue(32);
+      fx.property(P.contrast).setValue(118);
+      fx.property(P.colorTint).setValue(74);
+      fx.property(P.sourceOrb).setValue(0);
 
       var projLayer = comp.layers.addText("AURA");
       projLayer.moveAfter(relightLayer);
@@ -310,42 +335,42 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
         txtProp.setValue(td);
         projLayer.transform.position.setValue([comp.width * 0.5, comp.height * 0.56]);
       } catch (eTxt) {}
-      fx.property(4).setValue(projLayer.index);
+      fx.property(P.projLayer).setValue(projLayer.index);
     } else if (presetMode === "stripe_sweep") {
-      fx.property(2).setValue(3);
-      fx.property(8).setValue([0.85, 0.925, 1.0, 1.0]);
-      fx.property(9).setValue(230);
-      fx.property(10).setValue(160);
-      fx.property(11).setValue(48);
-      fx.property(27).setValue(-28);
-      fx.property(14).setValue(68);
-      fx.property(15).setValue(90);
-      fx.property(16).setValue(12);
-      fx.property(17).setValue(75);
-      fx.property(20).setValue(80);
-      fx.property(21).setValue(48);
-      fx.property(22).setValue(38);
-      fx.property(23).setValue(128);
-      fx.property(24).setValue(42);
-      fx.property(28).setValue(0);
+      fx.property(P.mode).setValue(3);
+      fx.property(P.color).setValue([0.85, 0.925, 1.0, 1.0]);
+      fx.property(P.intensity).setValue(230);
+      fx.property(P.falloff).setValue(160);
+      fx.property(P.angleScale).setValue(48);
+      fx.property(P.patternAngle).setValue(-28);
+      fx.property(P.relief).setValue(68);
+      fx.property(P.shadow).setValue(90);
+      fx.property(P.ambient).setValue(12);
+      fx.property(P.glow).setValue(75);
+      fx.property(P.depthSmooth).setValue(80);
+      fx.property(P.lightBlur).setValue(48);
+      fx.property(P.shadowSoft).setValue(38);
+      fx.property(P.contrast).setValue(128);
+      fx.property(P.colorTint).setValue(42);
+      fx.property(P.sourceOrb).setValue(0);
     } else {
       // Exact 1:1 Web Studio "1. 灯光打光" preset!
-      fx.property(2).setValue(1);
-      fx.property(8).setValue([0.533, 0.80, 1.0, 1.0]);
-      fx.property(9).setValue(255);
-      fx.property(10).setValue(360);
-      fx.property(11).setValue(52);
-      fx.property(14).setValue(58);
-      fx.property(15).setValue(92);
-      fx.property(16).setValue(8);
-      fx.property(17).setValue(105);
-      fx.property(20).setValue(78);
-      fx.property(21).setValue(52);
-      fx.property(22).setValue(38);
-      fx.property(23).setValue(132);
-      fx.property(24).setValue(68);
-      fx.property(25).setValue(35);
-      fx.property(28).setValue(1);
+      fx.property(P.mode).setValue(1);
+      fx.property(P.color).setValue([0.533, 0.80, 1.0, 1.0]);
+      fx.property(P.intensity).setValue(255);
+      fx.property(P.falloff).setValue(360);
+      fx.property(P.angleScale).setValue(52);
+      fx.property(P.relief).setValue(58);
+      fx.property(P.shadow).setValue(92);
+      fx.property(P.ambient).setValue(8);
+      fx.property(P.glow).setValue(105);
+      fx.property(P.depthSmooth).setValue(78);
+      fx.property(P.lightBlur).setValue(52);
+      fx.property(P.shadowSoft).setValue(38);
+      fx.property(P.contrast).setValue(132);
+      fx.property(P.colorTint).setValue(68);
+      fx.property(P.rimLight).setValue(35);
+      fx.property(P.sourceOrb).setValue(1);
     }
 
     for (var k = 1; k <= comp.numLayers; k++) comp.layer(k).selected = false;
@@ -363,9 +388,9 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
   }
 }
 
-// 4. Create & link a native AE 3D Point Light ("Anime3D_Light") to Anime 3D Relight
+// 4. Create & link up to 3 native AE 3D Point Lights ("Anime3D_Light 1..3") to Anime 3D Relight
 function A3DR_linkAE3DLight() {
-  app.beginUndoGroup("Link AE 3D Light");
+  app.beginUndoGroup("Link AE 3D Lights (Up to 3)");
   try {
     var comp = app.project ? app.project.activeItem : null;
     if (!comp || !(comp instanceof CompItem)) {
@@ -394,32 +419,67 @@ function A3DR_linkAE3DLight() {
       }
     }
 
-    // Find or create Anime3D_Light
-    var light = null;
+    // Collect existing non-ambient AE 3D lights in the comp
+    var existingLights = [];
+    var usedNames = {};
     for (var m = 1; m <= comp.numLayers; m++) {
-      if (comp.layer(m) instanceof LightLayer && comp.layer(m).name === "Anime3D_Light") {
-        light = comp.layer(m);
-        break;
+      var ly = comp.layer(m);
+      if (ly instanceof LightLayer && ly.lightType !== LightType.AMBIENT) {
+        existingLights.push(ly);
+        usedNames[ly.name] = true;
       }
-    }
-    if (!light) {
-      light = comp.layers.addLight("Anime3D_Light", [comp.width * 0.36, comp.height * 0.38]);
-      light.lightType = LightType.POINT;
-      light.transform.position.setValue([comp.width * 0.36, comp.height * 0.38, -comp.height * 0.36]);
-      var opts = light.property("ADBE Light Options Group");
-      opts.property("ADBE Light Color").setValue([0.533, 0.80, 1.0]);
-      opts.property("ADBE Light Intensity").setValue(100);
     }
 
     if (targetFx) {
       targetFx.property(5).setValue(1); // 5 = Use AE 3D Lights (language-independent!)
     }
 
+    if (existingLights.length >= 3) {
+      for (var s0 = 1; s0 <= comp.numLayers; s0++) comp.layer(s0).selected = false;
+      for (var k0 = 0; k0 < 3; k0++) existingLights[k0].selected = true;
+      app.endUndoGroup();
+      return A3DR_toJSON({
+        ok: true,
+        lightName: existingLights[0].name,
+        totalLights: existingLights.length,
+        maxReached: true,
+        linked: Boolean(targetFx)
+      });
+    }
+
+    var presets = [
+      { name: "Anime3D_Light 1", legacy: "Anime3D_Light", pos: [comp.width * 0.36, comp.height * 0.38, -comp.height * 0.36], col: [0.533, 0.80, 1.0], intensity: 105 },
+      { name: "Anime3D_Light 2", legacy: "",              pos: [comp.width * 0.78, comp.height * 0.38, -comp.height * 0.40], col: [1.0, 0.494, 0.714], intensity: 85 },
+      { name: "Anime3D_Light 3", legacy: "",              pos: [comp.width * 0.22, comp.height * 0.24, -comp.height * 0.28], col: [1.0, 0.722, 0.361], intensity: 80 }
+    ];
+
+    var chosen = presets[existingLights.length];
+    for (var pi = 0; pi < presets.length; pi++) {
+      var pr = presets[pi];
+      if (!usedNames[pr.name] && (!pr.legacy || !usedNames[pr.legacy])) {
+        chosen = pr;
+        break;
+      }
+    }
+
+    var light = comp.layers.addLight(chosen.name, [chosen.pos[0], chosen.pos[1]]);
+    light.lightType = LightType.POINT;
+    light.transform.position.setValue(chosen.pos);
+    var opts = light.property("ADBE Light Options Group");
+    opts.property("ADBE Light Color").setValue(chosen.col);
+    opts.property("ADBE Light Intensity").setValue(chosen.intensity);
+
     for (var s = 1; s <= comp.numLayers; s++) comp.layer(s).selected = false;
     light.selected = true;
 
     app.endUndoGroup();
-    return A3DR_toJSON({ ok: true, lightName: light.name, linked: Boolean(targetFx) });
+    return A3DR_toJSON({
+      ok: true,
+      lightName: light.name,
+      totalLights: existingLights.length + 1,
+      maxReached: false,
+      linked: Boolean(targetFx)
+    });
   } catch (err) {
     app.endUndoGroup();
     return A3DR_toJSON({ ok: false, error: String(err) });

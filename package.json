@@ -1,6 +1,6 @@
 {
   "name": "anime-relight-demo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "GPU-Accelerated Anime 3D Relight Studio — Native DX11 .aex Plugin (AE 2021-2026+) + CEP Helper + MCP Server + Universal Agent Skill",
   "bin": {
