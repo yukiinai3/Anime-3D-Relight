@@ -607,7 +607,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     AEFX_CLR_STRUCT(def);
     PF_ADD_TOPICX(L(L"画面与辉光", "Look"), PF_ParamFlag_NONE, ID_LOOK_GROUP_START);
 
-    PF_ADD_FLOAT_SLIDERX(L(L"3D 立体厚度", "3D Depth"), 0.0f, 200.0f, 0.0f, 140.0f, 58.0f,
+    PF_ADD_FLOAT_SLIDERX(L(L"3D 立体厚度", "3D Depth"), 0.0f, 250.0f, 0.0f, 200.0f, 125.0f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_RELIEF_DEPTH);
 
     PF_ADD_FLOAT_SLIDERX(L(L"阴影强度", "Shadow"), 0.0f, 100.0f, 0.0f, 100.0f, 92.0f,
@@ -618,6 +618,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
 
     PF_ADD_FLOAT_SLIDERX(L(L"光学辉光", "Glow"), 0.0f, 300.0f, 0.0f, 200.0f, 105.0f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_PERCENT, PF_ParamFlag_NONE, ID_GLOW);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(L(L"透明背景", "Transparent BG"), FALSE, PF_ParamFlag_NONE, ID_TRANSPARENT_BG);
 
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_LOOK_GROUP_END);
@@ -755,7 +758,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
     ParamHolder pL1Enable, pPos3D, pColor, pIntensity, pFalloff, pAngleScale;
     ParamHolder pL2Enable, pL2Type, pL2Pos3D, pL2Color, pL2Intensity, pL2Falloff, pL2Cone;
     ParamHolder pL3Enable, pL3Type, pL3Pos3D, pL3Color, pL3Intensity, pL3Falloff, pL3Cone;
-    ParamHolder pRelief, pShadow, pAmbient, pGlow;
+    ParamHolder pRelief, pShadow, pAmbient, pGlow, pTransBg;
     ParamHolder pDepthSmooth, pLightBlur, pShadowSoft, pContrast, pTint, pRim, pRimSharp;
     ParamHolder pStripeDensity, pPatternAngle, pSourceOrb, pMeshYaw, pMeshPitch, pDepthCacheId;
 
@@ -790,6 +793,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         ERR(pShadow.Checkout(in_data, A3DR_SHADOW_STRENGTH));
         ERR(pAmbient.Checkout(in_data, A3DR_AMBIENT));
         ERR(pGlow.Checkout(in_data, A3DR_GLOW));
+        ERR(pTransBg.Checkout(in_data, A3DR_TRANSPARENT_BG));
         ERR(pDepthSmooth.Checkout(in_data, A3DR_DEPTH_SMOOTH));
         ERR(pLightBlur.Checkout(in_data, A3DR_LIGHT_BLUR));
         ERR(pShadowSoft.Checkout(in_data, A3DR_SHADOW_SOFTNESS));
@@ -910,6 +914,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
         rp.shadowStrength = static_cast<float>(pShadow.def.u.fs_d.value) * 0.01f;
         rp.ambientBase    = static_cast<float>(pAmbient.def.u.fs_d.value) * 0.01f;
         rp.glowIntensity  = static_cast<float>(pGlow.def.u.fs_d.value) * 0.01f;
+        rp.transparentBg  = (pTransBg.def.u.bd.value != 0);
 
         rp.depthSmooth    = static_cast<float>(pDepthSmooth.def.u.fs_d.value) * 0.01f;
         rp.lightBlur      = static_cast<float>(pLightBlur.def.u.fs_d.value) * 0.01f;

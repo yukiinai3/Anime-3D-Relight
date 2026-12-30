@@ -2,6 +2,33 @@
 
 ---
 
+## v1.1.1 (2026-12-30)
+
+### 简体中文
+
+#### ✨ 新增与优化
+- **新增「透明背景 / Transparent BG」直出选项**：
+  - 位于效果控件 **「画面与辉光 / Look」→「透明背景」**（紧挨「光学辉光」，可 K 关键帧），支持 `最终画面`、`光照通道` 与 `3D 网格` 视图。
+  - 采用适配 After Effects 直通 Alpha 的标准 **Knoll Unmult** 算法（自动关闭暗部黑底、`straightRGB = combined / maxChannel`），以普通混合模式直接叠加在亮色背景或原动漫图层上**彻底无黑边、无灰晕**，也支持直接导出带透明通道的 PNG 序列 / ProRes 4444 光效层。
+- **「3D 立体厚度 / 3D Depth」默认值提升至 `125%`**：
+  - 同步更新原生 `.aex` 插件默认值（滑块范围放宽至 `200%`，可输入最高 `250%`）以及 CEP 扩展全部 3 套快速预设，开箱即得更强的立体光影层次。
+
+#### ⬆️ 升级说明
+- 已安装旧版的用户**无需卸载**，直接解压新版双击运行 **`一键安装.bat`** 覆盖升级（保留原有深度缓存与保存目录设置），完成后重启 After Effects 即可生效。
+
+---
+
+### English
+
+#### ✨ New & Improved
+- **Added `Transparent BG` Output (Halo-Free Straight Unmult)**:
+  - Located under **`Look → Transparent BG`** (keyframeable; supports `Final`, `Light Pass`, and `3D Mesh` views).
+  - Omits flat dark ambient fill and outputs AE-native Straight Unmult Alpha (`straightRGB = combined / maxChannel`, `A = maxChannel`), allowing clean Normal-mode compositing over bright backgrounds or original footage with **zero dark/grey fringing**, as well as transparent PNG / ProRes 4444 exports.
+- **Default `3D Depth` Raised to `125%`**:
+  - Updated default `3D Depth` to `125%` (slider max `200%`, valid max `250%`) across both the native `.aex` plugin and all 3 CEP quick presets for punchier out-of-the-box 3D relief.
+
+---
+
 ## v1.1.0 (2026-12-19)
 
 ### 简体中文

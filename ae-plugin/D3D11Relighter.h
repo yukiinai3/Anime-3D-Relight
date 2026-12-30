@@ -50,7 +50,7 @@ struct RelightParams {
     float   goboAngleRad    = 0.0f;
     bool    showSourceOrb   = true;
 
-    float   reliefScale     = 0.58f;
+    float   reliefScale     = 1.25f;
     float   depthSmooth     = 0.78f;
     float   lightBlur       = 0.52f;
     float   shadowStrength  = 0.92f;
@@ -66,6 +66,7 @@ struct RelightParams {
     float   glowIntensity   = 1.05f;
     float   glowSpread      = 1.25f;
     float   glowThreshold   = 0.42f;
+    bool    transparentBg   = false;
 
     float   meshYawDeg      = 22.0f;
     float   meshPitchDeg    = -12.0f;

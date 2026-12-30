@@ -26,6 +26,7 @@ GPU-Accelerated 3D Anime Relighting for Adobe After Effects 2021–2026+ — Nat
   - **5 Live Diagnostic Views**: `Final` / `Light Pass` / `Depth` / `Normal` / `3D Mesh`.
   - **Up to 3 Independent 3D Lights (Zero Extra VRAM)**: Built-in **Light 1 (Key)** + **Light 2 (Fill)** + **Light 3 (Rim)** via a linear HDR additive GPU pass (zero overhead when Light 2/3 are off, 100% compatible with v1.0 `.aep` projects). Also reads up to **3 active native AE 3D Lights** (click **`💡 Link AE 3D Light`** repeatedly in CEP to add Lights 1–3 automatically).
   - **360° Anime Backlight Silhouette Rim & Adjustable Sharpness**: Moving any light behind the character (`-Z`) triggers an anti-aliased 360° silhouette rim across hair strands, shoulders, and dark clothes, tunable via **`Advanced → Rim Sharpness`** from `0%` (soft cinematic glow) to `100%` (razor-crisp 1.2px cel-anime hairline).
+  - **Transparent Background Output (Halo-Free Straight Unmult)**: Enabling **`Look → Transparent BG`** removes the dark ambient fill and outputs lit areas, rim light, 3D text projection, source orbs, and Optical Glow using AE-native Straight Unmult Alpha (zero black/grey fringe even in Normal blend mode over bright backgrounds; supports Final, Light Pass, and 3D Mesh views).
   - **4 Lighting & Projection Modes**: Light 1 supports `Point` / `Spot` / `Stripe Sweep` / `Layer Projection` (projects any AE Text or Image layer onto the 3D character surface); Light 2 & 3 provide streamlined `Point` / `Spot` controls with full keyframing.
   - **Real-Time Speed**: ~**166 FPS at 1080p** (RTX 4060 Laptop) with DXBC disk shader caching and live `.hlsl` hot-reloading.
 - **Bilingual UI (Simplified Chinese & English)**:
@@ -58,7 +59,7 @@ Download the latest `Anime3DRelight_Win64_AE2021-2026.zip` from **[Releases](htt
 | **Use AE 3D Lights** | Reads up to **3 active** native After Effects 3D Light layers in the active comp (Point / Spot, skips Ambient) |
 | **Light 1 (Key)** | Independent `Enable`, `Position (3D)`, `Color`, `Intensity`, `Falloff`, `Angle / Scale` (`+Z` front, `-Z` behind character for 360° rim light) |
 | **Light 2 (Fill) / Light 3 (Rim)** *(collapsed)* | Streamlined multi-light controls: `Enable`, `Point / Spot`, `Position (3D)`, `Color`, `Intensity`, `Falloff`, `Cone Angle` (Light 3 defaults to `-Z` behind character) |
-| **Look**: `3D Depth`, `Shadow`, `Ambient`, `Glow` | Core 3D relief extrusion, raymarched self-shadowing, ambient fill, and Optical Glow |
+| **Look**: `3D Depth`, `Shadow`, `Ambient`, `Glow`, **`Transparent BG`** | Core 3D relief extrusion (`3D Depth` defaults to `125%`), raymarched self-shadowing, ambient fill, Optical Glow, and halo-free Straight Unmult transparent output |
 | **Advanced** *(collapsed by default)* | `Depth Smooth`, `Light Blur`, `Shadow Softness`, `Contrast`, `Color Tint`, `Rim Light`, **`Rim Sharpness (0–100%)`**, `Stripe Density`, `Pattern Angle`, `Source Orb`, `Mesh Yaw`, `Mesh Pitch`, `Depth Cache ID` |
 
 ---

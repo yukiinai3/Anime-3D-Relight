@@ -71,7 +71,7 @@ cbuffer RelightCB : register(b0) {
     int    uLightPassMode;      // 0=First light + ambient, 1=Additive light only, 2=Ambient only (0 lights)
     int    uActiveLightCount;
     float  uRimSharpness;       // 0.0 (soft dreamy rim) .. 1.0 (razor-sharp cel rim)
-    float  uPadMulti;
+    int    uTransparentBG;      // 0=Opaque (normal), 1=Transparent Background (Unmult light/rim/glow over alpha!)
 
     float4 uAllLightPos[3];     // xyz = pos, w = enabled (1.0 / 0.0)
     float4 uAllLightColor[3];   // rgb = color, a = intensity
@@ -597,7 +597,8 @@ ShadeOut PS_ShadeCompose(VSOut inp) {
     float depth = tTex1.Sample(sLinear, uv).r;
 
     float depthMatte = smoothstep(0.08, 0.55, depth);
-    float3 baseDark = albedo * uAmbientBase * lerp(0.04, 1.0, depthMatte);
+    // When Transparent BG is enabled, omit flat ambient dark veil so unlit regions drop cleanly to 0% alpha!
+    float3 baseDark = (uTransparentBG == 1) ? float3(0.0, 0.0, 0.0) : (albedo * uAmbientBase * lerp(0.04, 1.0, depthMatte));
 
     ShadeOut o;
     if (uLightPassMode == 2) {
@@ -700,6 +701,12 @@ float4 PS_Composite(VSOut inp) : SV_TARGET {
     if (uViewMode == 1) {
         float lp = saturate(tTex3.Sample(sLinear, uv).r);
         float v = pow(max(lp, 0.0), 0.92);
+        if (uTransparentBG == 1) {
+            // AE PF_EffectWorld uses STRAIGHT alpha: white RGB with alpha = v -> zero dark halo over bright backgrounds!
+            float outA = saturate(v);
+            float outV = (outA > 1e-4) ? 1.0 : 0.0;
+            return packAEOutput(float4(outV, outV, outV, outA));
+        }
         return packAEOutput(float4(v, v, v, alpha));
     }
     if (uViewMode == 2) {
@@ -714,6 +721,12 @@ float4 PS_Composite(VSOut inp) : SV_TARGET {
     float3 hdr = tTex1.Sample(sLinear, uv).rgb;
     float3 glow = tTex2.Sample(sLinear, uv).rgb * uGlowIntensity * 0.42;
     float3 combined = acesFilm(hdr + glow);
+    if (uTransparentBG == 1) {
+        // Exact Knoll Unmult Straight Alpha for AE: straightRGB = combined / maxChannel, alpha = maxChannel -> ZERO dark fringe!
+        float unmultA = saturate(max(combined.r, max(combined.g, combined.b)));
+        float3 straightCol = (unmultA > 1e-4) ? saturate(combined / unmultA) : float3(0.0, 0.0, 0.0);
+        return packAEOutput(float4(straightCol, unmultA));
+    }
     return packAEOutput(float4(combined, alpha));
 }
 
@@ -761,6 +774,11 @@ float4 PS_Mesh3D(MeshOut inp) : SV_TARGET {
             float dL = length(inp.worldPos - uAllLightPos[li].xyz);
             col += uAllLightColor[li].rgb * exp(-dL * dL * 18.0) * 0.28;
         }
+    }
+    if (uTransparentBG == 1) {
+        float meshA = saturate(max(col.r, max(col.g, col.b)));
+        float3 straightMesh = (meshA > 1e-4) ? saturate(col / meshA) : float3(0.0, 0.0, 0.0);
+        return packAEOutput(float4(straightMesh, meshA));
     }
     return packAEOutput(float4(col, 1.0));
 }

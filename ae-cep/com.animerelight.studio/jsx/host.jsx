@@ -271,13 +271,21 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       return A3DR_toJSON({ ok: false, error: "未检测到 Anime3DRelight.aex，请重启 AE 后重试" });
     }
 
-    // Language-independent 1-based property indices (supports v1.1.1 53-prop, v1.1.0 52-prop, and legacy v1.0 33-prop .aex)
+    // Language-independent 1-based property indices (supports v1.1.2 54-prop, v1.1.1 53-prop, v1.1.0 52-prop, and legacy v1.0 33-prop .aex)
     var P;
-    if (fx.numProperties >= 53) {
+    if (fx.numProperties >= 54) {
       P = {
         mode: 2, projLayer: 4, useAeLights: 5,
         l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
-        relief: 33, shadow: 34, ambient: 35, glow: 36,
+        relief: 33, shadow: 34, ambient: 35, glow: 36, transparentBg: 37,
+        depthSmooth: 40, lightBlur: 41, shadowSoft: 42, contrast: 43, colorTint: 44,
+        rimLight: 45, rimSharp: 46, stripeDensity: 47, patternAngle: 48, sourceOrb: 49, depthCacheId: 52
+      };
+    } else if (fx.numProperties >= 53) {
+      P = {
+        mode: 2, projLayer: 4, useAeLights: 5,
+        l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
+        relief: 33, shadow: 34, ambient: 35, glow: 36, transparentBg: 0,
         depthSmooth: 39, lightBlur: 40, shadowSoft: 41, contrast: 42, colorTint: 43,
         rimLight: 44, rimSharp: 45, stripeDensity: 46, patternAngle: 47, sourceOrb: 48, depthCacheId: 51
       };
@@ -285,7 +293,7 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       P = {
         mode: 2, projLayer: 4, useAeLights: 5,
         l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
-        relief: 33, shadow: 34, ambient: 35, glow: 36,
+        relief: 33, shadow: 34, ambient: 35, glow: 36, transparentBg: 0,
         depthSmooth: 39, lightBlur: 40, shadowSoft: 41, contrast: 42, colorTint: 43,
         rimLight: 44, rimSharp: 0, stripeDensity: 45, patternAngle: 46, sourceOrb: 47, depthCacheId: 50
       };
@@ -293,7 +301,7 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       P = {
         mode: 2, projLayer: 4, useAeLights: 5,
         l1Enable: 0, color: 8, intensity: 9, falloff: 10, angleScale: 11,
-        relief: 14, shadow: 15, ambient: 16, glow: 17,
+        relief: 14, shadow: 15, ambient: 16, glow: 17, transparentBg: 0,
         depthSmooth: 20, lightBlur: 21, shadowSoft: 22, contrast: 23, colorTint: 24,
         rimLight: 25, rimSharp: 0, stripeDensity: 26, patternAngle: 27, sourceOrb: 28, depthCacheId: 31
       };
@@ -309,7 +317,7 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       fx.property(P.falloff).setValue(140);
       fx.property(P.angleScale).setValue(54);
       fx.property(P.patternAngle).setValue(0);
-      fx.property(P.relief).setValue(65);
+      fx.property(P.relief).setValue(125);
       fx.property(P.shadow).setValue(88);
       fx.property(P.ambient).setValue(9);
       fx.property(P.glow).setValue(110);
@@ -343,7 +351,7 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       fx.property(P.falloff).setValue(160);
       fx.property(P.angleScale).setValue(48);
       fx.property(P.patternAngle).setValue(-28);
-      fx.property(P.relief).setValue(68);
+      fx.property(P.relief).setValue(125);
       fx.property(P.shadow).setValue(90);
       fx.property(P.ambient).setValue(12);
       fx.property(P.glow).setValue(75);
@@ -360,7 +368,7 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       fx.property(P.intensity).setValue(255);
       fx.property(P.falloff).setValue(360);
       fx.property(P.angleScale).setValue(52);
-      fx.property(P.relief).setValue(58);
+      fx.property(P.relief).setValue(125);
       fx.property(P.shadow).setValue(92);
       fx.property(P.ambient).setValue(8);
       fx.property(P.glow).setValue(105);

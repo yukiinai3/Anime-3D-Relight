@@ -104,7 +104,7 @@ struct alignas(16) RelightCB {
     int32_t uLightPassMode;      // 0=First light + ambient, 1=Additive light only, 2=Ambient only (0 lights)
     int32_t uActiveLightCount;
     float   uRimSharpness;       // 0.0 (soft dreamy rim) .. 1.0 (razor-sharp cel rim)
-    float   uPadMulti;
+    int32_t uTransparentBG;      // 0=Opaque (normal), 1=Transparent Background (Unmult light/rim/glow over alpha!)
 
     float   uAllLightPos[3][4];   // xyz = pos, w = enabled (1.0 / 0.0)
     float   uAllLightColor[3][4]; // rgb = color, a = intensity
@@ -1004,7 +1004,7 @@ bool D3D11Relighter::RenderNative(
     cb.uActiveLightCount = activeLightCount;
     cb.uLightPassMode    = 0;
     cb.uRimSharpness     = params.rimSharpness;
-    cb.uPadMulti         = 0.0f;
+    cb.uTransparentBG    = params.transparentBg ? 1 : 0;
 
     cb.uDepthSmooth     = params.depthSmooth;
     cb.uLightBlur       = params.lightBlur;
@@ -1183,7 +1183,12 @@ bool D3D11Relighter::RenderNative(
         ctx->OMSetDepthStencilState(impl_->dsEnabled.Get(), 0);
         impl_->SetViewport(w, h);
 
-        const float clearCol[4] = { 1.0f * cb.uOutScale, 0.03f * cb.uOutScale, 0.04f * cb.uOutScale, 0.06f * cb.uOutScale };
+        const float clearCol[4] = {
+            params.transparentBg ? 0.0f : (1.0f * cb.uOutScale),
+            params.transparentBg ? 0.0f : (0.03f * cb.uOutScale),
+            params.transparentBg ? 0.0f : (0.04f * cb.uOutScale),
+            params.transparentBg ? 0.0f : (0.06f * cb.uOutScale)
+        };
         ctx->ClearRenderTargetView(impl_->finalOut.rtv.Get(), clearCol);
         ctx->ClearDepthStencilView(impl_->meshDSV.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
