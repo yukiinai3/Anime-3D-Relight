@@ -271,9 +271,17 @@ function A3DR_importBakedAndApplyAex(origLayerIndex, bakedSourcePath, depthCache
       return A3DR_toJSON({ ok: false, error: "未检测到 Anime3DRelight.aex，请重启 AE 后重试" });
     }
 
-    // Language-independent 1-based property indices (supports v1.1.2 54-prop, v1.1.1 53-prop, v1.1.0 52-prop, and legacy v1.0 33-prop .aex)
+    // Language-independent 1-based property indices (supports v1.1.2 59-prop, v1.1.1 54-prop, v1.1.0 53/50-prop, and legacy v1.0 33-prop .aex)
     var P;
-    if (fx.numProperties >= 54) {
+    if (fx.numProperties >= 59) {
+      P = {
+        mode: 2, projLayer: 4, useAeLights: 5,
+        l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,
+        relief: 36, shadow: 37, ambient: 38, glow: 39, transparentBg: 40,
+        depthSmooth: 43, lightBlur: 44, shadowSoft: 45, contrast: 46, colorTint: 47,
+        rimLight: 48, rimSharp: 49, stripeDensity: 50, patternAngle: 51, sourceOrb: 52, depthCacheId: 55
+      };
+    } else if (fx.numProperties >= 54) {
       P = {
         mode: 2, projLayer: 4, useAeLights: 5,
         l1Enable: 7, color: 9, intensity: 10, falloff: 11, angleScale: 12,

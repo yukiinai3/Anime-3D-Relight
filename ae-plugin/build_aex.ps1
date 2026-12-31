@@ -108,6 +108,7 @@ $compileArgs = @(
     "-ldxgi",
     "-luser32",
     "-lkernel32",
+    "-lversion",
     "-o", "$outAex"
 )
 

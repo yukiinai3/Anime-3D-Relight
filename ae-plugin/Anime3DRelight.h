@@ -32,13 +32,15 @@
 
 // Exact OutFlags shared between GlobalSetup and Anime3DRelightPiPL.r:
 //   OUT_FLAGS  = PF_OutFlag_DEEP_COLOR_AWARE (0x02000000)
+//              | PF_OutFlag_SEND_UPDATE_PARAMS_UI (0x04000000)
+//              = 0x06000000
 //   OUT_FLAGS2 = PF_OutFlag2_I_USE_3D_LIGHTS (0x4)
 //              | PF_OutFlag2_PARAM_GROUP_START_COLLAPSED_FLAG (0x8)
 //              | PF_OutFlag2_SUPPORTS_SMART_RENDER (0x400)
 //              | PF_OutFlag2_FLOAT_COLOR_AWARE (0x1000)
 //              | PF_OutFlag2_SUPPORTS_THREADED_RENDERING (0x08000000)
 //              = 0x0800140C
-#define A3DR_OUT_FLAGS      0x02000000
+#define A3DR_OUT_FLAGS      0x06000000
 #define A3DR_OUT_FLAGS2     0x0800140C
 
 enum {
@@ -66,6 +68,7 @@ enum {
     A3DR_LIGHT2_INTENSITY,
     A3DR_LIGHT2_FALLOFF,
     A3DR_LIGHT2_CONE,
+    A3DR_LIGHT2_REMOVE_BTN,
     A3DR_LIGHT2_GROUP_END,
 
     A3DR_LIGHT3_GROUP_START,
@@ -76,7 +79,10 @@ enum {
     A3DR_LIGHT3_INTENSITY,
     A3DR_LIGHT3_FALLOFF,
     A3DR_LIGHT3_CONE,
+    A3DR_LIGHT3_REMOVE_BTN,
     A3DR_LIGHT3_GROUP_END,
+
+    A3DR_ADD_LIGHT_BTN,
 
     A3DR_LOOK_GROUP_START,
     A3DR_RELIEF_DEPTH,
@@ -100,6 +106,8 @@ enum {
     A3DR_MESH_YAW,
     A3DR_MESH_PITCH,
     A3DR_DEPTH_CACHE_ID,
+    A3DR_LIGHT2_SHOWN,
+    A3DR_LIGHT3_SHOWN,
     A3DR_ADV_GROUP_END,
 
     A3DR_NUM_PARAMS
@@ -167,7 +175,14 @@ enum {
     ID_LIGHT3_GROUP_END,
 
     ID_RIM_SHARPNESS = 52,
-    ID_TRANSPARENT_BG = 53
+    ID_TRANSPARENT_BG = 53,
+
+    // v1.1.2 Dynamic + Add / - Remove Light persistent IDs (54..58)
+    ID_LIGHT2_REMOVE_BTN = 54,
+    ID_LIGHT3_REMOVE_BTN = 55,
+    ID_ADD_LIGHT_BTN = 56,
+    ID_LIGHT2_SHOWN = 57,
+    ID_LIGHT3_SHOWN = 58
 };
 
 extern "C" {

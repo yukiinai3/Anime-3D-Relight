@@ -41,7 +41,7 @@ resource 'PiPL' (16000) {
 			0
 		},
 		AE_Effect_Global_OutFlags {
-			0x02000000
+			0x06000000
 		},
 		AE_Effect_Global_OutFlags_2 {
 			0x0800140C

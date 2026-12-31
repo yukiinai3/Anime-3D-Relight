@@ -2,6 +2,41 @@
 
 ---
 
+## v1.1.2 (2026-12-31)
+
+### 简体中文
+
+#### 🐛 重要修复
+- **彻底修复 AE 26.2+ 时间轴与下拉菜单文字空白 / 乱码问题（如 `投影图层` 显示为 `ͶӰͼ`）**：
+  - 运行时自动检测当前 `AfterFX.exe` 宿主版本：**AE 26.2+**（及 Windows UTF-8 Beta 环境）原生输出 **UTF-8** 参数字符串，**AE 2021–26.1** 自动输出系统 **GBK（CP936）**，非中文系统代码页自动优雅回退英文，**无需安装任何第三方乱码修复插件**，同时与外部 UTF-8 修复插件共存无二次乱码。
+  - 将内部字符串池由 `std::vector<std::string>` 升级为地址永不失效的 `std::deque<std::string>`，根治下拉菜单（`输出视图` / `打光模式`）及按钮字符串指针悬空导致的选项空白问题。
+
+#### ✨ 交互优化
+- **新增动态「`+ 添加灯光` / `- 移除此灯`」多灯管理按钮**：
+  - 默认挂载效果时仅展示 **「光源 1 (主光)」** 与下方 **`+ 添加灯光`** 按钮，效果控件与时间轴界面彻底清爽不冗长；
+  - 点一次 **`+ 添加灯光`** 动态展开并开启 **「光源 2 (补光)」**，再点一次展开并开启 **「光源 3 (轮廓光)」**；每盏新增灯光内自带 **`- 移除此灯`** 按钮随时一键移除并隐藏；
+  - 完整保留旧版全部持久化参数 ID，**100% 兼容旧 `.aep` 工程**、支持 `Ctrl+Z` 撤销、单灯开关 K 关键帧及 MFR 多帧渲染。
+
+#### ⬆️ 升级说明
+- 已安装旧版的用户**无需卸载**，直接解压新版双击运行 **`一键安装.bat`** 覆盖升级，重启 After Effects 即可生效。
+
+---
+
+### English
+
+#### 🐛 Critical Fixes
+- **Fixed Blank / Garbled Chinese Labels & Popups on AE 26.2+ (e.g. `投影图层` rendering as `ͶӰͼ`)**:
+  - Automatically detects the running `AfterFX.exe` version at runtime: emits **UTF-8** on **AE 26.2+** (and Windows UTF-8 Beta) and **CP936 (GBK)** on **AE 2021–26.1** (gracefully falling back to English on non-Chinese legacy codepages), working natively with **zero external UTF-8 fixer plugins required**.
+  - Replaced `std::vector<std::string>` with pointer-stable `std::deque<std::string>` in the localization pool, eliminating dangling `namesptr` pointers on popup menus and buttons.
+
+#### ✨ UX Improvements
+- **Dynamic `+ Add Light` / `- Remove Light` Controls**:
+  - Freshly applied effects now display only **Light 1 (Key)** plus a clean **`+ Add Light`** button right underneath;
+  - Clicking **`+ Add Light`** dynamically reveals and enables **Light 2 (Fill)** and **Light 3 (Rim)** on demand, each with its own **`- Remove Light`** button to disable and hide it again;
+  - Preserves all legacy persistent parameter IDs for 100% `.aep` backwards compatibility, native Undo/Redo, keyframeable Enable toggles, and MFR thread safety.
+
+---
+
 ## v1.1.1 (2026-12-30)
 
 ### 简体中文

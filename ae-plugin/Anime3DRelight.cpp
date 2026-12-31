@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -272,46 +274,94 @@ static bool ReadLangPrefFromFile(const std::wstring& path, bool& outZh) {
     return false;
 }
 
+static AEGP_PluginID gAegpPluginId = 0;
+
+static void GetHostAEVersion(uint32_t& outMajor, uint32_t& outMinor) {
+    static std::once_flag sOnce;
+    static uint32_t sMajor = 0;
+    static uint32_t sMinor = 0;
+    std::call_once(sOnce, []() {
+        wchar_t exePath[MAX_PATH] = {};
+        DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return;
+        DWORD dummy = 0;
+        DWORD sz = GetFileVersionInfoSizeW(exePath, &dummy);
+        if (sz == 0) return;
+        std::vector<uint8_t> buf(sz);
+        if (!GetFileVersionInfoW(exePath, 0, sz, buf.data())) return;
+        VS_FIXEDFILEINFO* ffi = nullptr;
+        UINT ffiLen = 0;
+        if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&ffi), &ffiLen) && ffi && ffiLen >= sizeof(VS_FIXEDFILEINFO)) {
+            sMajor = HIWORD(ffi->dwProductVersionMS);
+            sMinor = LOWORD(ffi->dwProductVersionMS);
+        }
+    });
+    outMajor = sMajor;
+    outMinor = sMinor;
+}
+
+static bool HostExpectsUtf8Strings() {
+    if (GetACP() == CP_UTF8) return true;
+    uint32_t maj = 0, min = 0;
+    GetHostAEVersion(maj, min);
+    // Adobe After Effects 26.2+ switched legacy PF_ParamDef string decoding to UTF-8 on Windows
+    return (maj == 26 && min >= 2);
+}
+
 static bool ShouldUseChineseUI() {
+    const UINT acp = GetACP();
+    const bool utf8Host = HostExpectsUtf8Strings();
+    // On legacy AE (< 26.2) with non-Chinese/non-UTF8 system codepage, GBK cannot be represented cleanly
+    const bool canRenderChinese = utf8Host || (acp == 936);
+
     bool zh = false;
     // 1. Check user override in %LOCALAPPDATA%\Anime3DRelight\language.txt (set by CEP toggle or installer)
     wchar_t envBuf[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", envBuf, MAX_PATH);
     if (n > 0 && n < MAX_PATH) {
         if (ReadLangPrefFromFile(std::wstring(envBuf, n) + L"\\Anime3DRelight\\language.txt", zh)) {
-            return zh;
+            return zh && canRenderChinese;
         }
     }
     // 2. Check language.txt next to Anime3DRelight.aex
     std::wstring pdir = GetPluginDirectoryW();
     if (!pdir.empty()) {
         if (ReadLangPrefFromFile(pdir + L"\\language.txt", zh)) {
-            return zh;
+            return zh && canRenderChinese;
         }
     }
-    // 3. Auto-detect Chinese Windows (CP936 / Simplified Chinese UI)
-    const UINT acp = GetACP();
+    // 3. Auto-detect Chinese Windows (CP936 or Simplified Chinese UI when host supports it)
     const LANGID lang = GetUserDefaultUILanguage();
-    return (acp == 936 || (lang & 0xFF) == LANG_CHINESE);
+    return canRenderChinese && (acp == 936 || (lang & 0xFF) == LANG_CHINESE);
 }
 
-// Convert UTF-16 Chinese literal to Windows system ANSI codepage (GBK on Chinese Windows -> ZERO mojibake in AE!)
-static std::string ToAEAnsi(const wchar_t* wstr) {
+// Convert UTF-16 Chinese literal to the exact encoding expected by the running AE host:
+// - UTF-8 on AE 26.2+ or Windows UTF-8 Beta (fixes blank labels & "ͶӰͼ" mojibake in AE 26.x Timeline!)
+// - System ANSI (GBK / CP936) on AE 2021 - 26.1
+static std::string ToAEHostStr(const wchar_t* wstr, bool useUtf8, bool& ok) {
+    ok = false;
     if (!wstr) return "";
-    int needed = WideCharToMultiByte(CP_ACP, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
-    if (needed <= 1) return "";
+    const UINT cp = useUtf8 ? CP_UTF8 : CP_ACP;
+    const DWORD flags = useUtf8 ? 0 : WC_NO_BEST_FIT_CHARS;
+    BOOL usedDefault = FALSE;
+    int needed = WideCharToMultiByte(cp, flags, wstr, -1, nullptr, 0, nullptr, useUtf8 ? nullptr : &usedDefault);
+    if (needed <= 1 || (!useUtf8 && usedDefault)) return "";
     std::string out(static_cast<size_t>(needed - 1), '\0');
-    WideCharToMultiByte(CP_ACP, 0, wstr, -1, &out[0], needed, nullptr, nullptr);
+    WideCharToMultiByte(cp, flags, wstr, -1, &out[0], needed - 1, nullptr, nullptr);
+    ok = true;
     return out;
 }
 
 static const char* LocStr(bool zh, const wchar_t* zhW, const char* enA) {
     if (!zh) return enA;
-    // Persistent pool so AE popup/param pointers stay valid for entire plugin lifetime!
+    bool ok = false;
+    std::string encoded = ToAEHostStr(zhW, HostExpectsUtf8Strings(), ok);
+    if (!ok || encoded.empty()) return enA;
+    // Use std::deque (NEVER reallocates/moves existing elements!) so AE popup/button namesptr pointers stay valid forever!
     static std::mutex sMtx;
-    static std::vector<std::string> sPool;
+    static std::deque<std::string> sPool;
     std::lock_guard<std::mutex> lk(sMtx);
-    sPool.push_back(ToAEAnsi(zhW));
+    sPool.push_back(std::move(encoded));
     return sPool.back().c_str();
 }
 
@@ -463,6 +513,13 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data) {
     out_data->out_flags  = A3DR_OUT_FLAGS;
     out_data->out_flags2 = A3DR_OUT_FLAGS2;
 
+    if (in_data && in_data->pica_basicP && in_data->appl_id != 'PrMr' && gAegpPluginId == 0) {
+        SuiteGuard<AEGP_UtilitySuite6> utilS(in_data->pica_basicP, kAEGPUtilitySuite, kAEGPUtilitySuiteVersion6);
+        if (utilS) {
+            utilS->AEGP_RegisterWithAEGP(nullptr, A3DR_NAME, &gAegpPluginId);
+        }
+    }
+
     D3D11Relighter::Instance().SetPluginDirectory(GetPluginDirectoryW());
     return PF_Err_NONE;
 }
@@ -531,9 +588,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_LIGHT_GROUP_END);
 
-    // ---- Light 2 Group (Fill Light, streamlined Point/Spot, collapsed by default) ----
+    // ---- Light 2 Group (Fill Light, revealed on "+ Add Light", expanded when added) ----
     AEFX_CLR_STRUCT(def);
-    PF_ADD_TOPICX(L(L"光源 2 (补光)", "Light 2 (Fill)"), PF_ParamFlag_START_COLLAPSED, ID_LIGHT2_GROUP_START);
+    PF_ADD_TOPICX(L(L"光源 2 (补光)", "Light 2 (Fill)"), PF_ParamFlag_NONE, ID_LIGHT2_GROUP_START);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(L(L"开启", "Enable"), FALSE, PF_ParamFlag_NONE, ID_LIGHT2_ENABLE);
@@ -564,12 +621,15 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     PF_ADD_FLOAT_SLIDERX(L(L"聚光角度", "Cone Angle"), 6.0f, 150.0f, 10.0f, 140.0f, 52.0f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_LIGHT2_CONE);
 
+    PF_ADD_BUTTON(L(L"移除灯光", "Remove"), L(L"- 移除此灯", "- Remove Light"),
+                  PF_PUI_NONE, PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY, ID_LIGHT2_REMOVE_BTN);
+
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_LIGHT2_GROUP_END);
 
-    // ---- Light 3 Group (Rim Light, streamlined Point/Spot, collapsed by default) ----
+    // ---- Light 3 Group (Rim Light, revealed on "+ Add Light", expanded when added) ----
     AEFX_CLR_STRUCT(def);
-    PF_ADD_TOPICX(L(L"光源 3 (轮廓光)", "Light 3 (Rim)"), PF_ParamFlag_START_COLLAPSED, ID_LIGHT3_GROUP_START);
+    PF_ADD_TOPICX(L(L"光源 3 (轮廓光)", "Light 3 (Rim)"), PF_ParamFlag_NONE, ID_LIGHT3_GROUP_START);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(L(L"开启", "Enable"), FALSE, PF_ParamFlag_NONE, ID_LIGHT3_ENABLE);
@@ -600,8 +660,15 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     PF_ADD_FLOAT_SLIDERX(L(L"聚光角度", "Cone Angle"), 6.0f, 150.0f, 10.0f, 140.0f, 52.0f,
                          PF_Precision_TENTHS, PF_ValueDisplayFlag_NONE, PF_ParamFlag_NONE, ID_LIGHT3_CONE);
 
+    PF_ADD_BUTTON(L(L"移除灯光", "Remove"), L(L"- 移除此灯", "- Remove Light"),
+                  PF_PUI_NONE, PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY, ID_LIGHT3_REMOVE_BTN);
+
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_LIGHT3_GROUP_END);
+
+    // ---- Dynamic "+" Add Light Button ----
+    PF_ADD_BUTTON(L(L"添加灯光", "Add Light"), L(L"+ 添加灯光", "+ Add Light"),
+                  PF_PUI_NONE, PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY, ID_ADD_LIGHT_BTN);
 
     // ---- Look Group (expanded by default) ----
     AEFX_CLR_STRUCT(def);
@@ -668,11 +735,128 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data) {
     PF_ADD_FLOAT_SLIDERX(L(L"深度缓存 ID", "Depth Cache ID"), 0.0f, 2000000000.0f, 0.0f, 1000000.0f, 0.0f,
                          PF_Precision_INTEGER, PF_ValueDisplayFlag_NONE, PF_ParamFlag_CANNOT_TIME_VARY, ID_DEPTH_CACHE_ID);
 
+    // Hidden persistent visibility flags for dynamic "+ Add Light" / "- Remove Light" (Undo + .aep + MFR safe)
+    AEFX_CLR_STRUCT(def);
+    def.ui_flags = PF_PUI_INVISIBLE;
+    PF_ADD_CHECKBOX(L(L"光源2状态", "L2 Visible"), "", FALSE, PF_ParamFlag_CANNOT_TIME_VARY, ID_LIGHT2_SHOWN);
+
+    AEFX_CLR_STRUCT(def);
+    def.ui_flags = PF_PUI_INVISIBLE;
+    PF_ADD_CHECKBOX(L(L"光源3状态", "L3 Visible"), "", FALSE, PF_ParamFlag_CANNOT_TIME_VARY, ID_LIGHT3_SHOWN);
+
     AEFX_CLR_STRUCT(def);
     PF_END_TOPIC(ID_ADV_GROUP_END);
 
     out_data->num_params = A3DR_NUM_PARAMS;
     return err;
+}
+
+static void SyncLightVisibilityUI(PF_InData* in_data, PF_ParamDef* params[]) {
+    if (!in_data || !in_data->pica_basicP || !in_data->effect_ref || !params) return;
+
+    const bool showL2 = (params[A3DR_LIGHT2_SHOWN] && params[A3DR_LIGHT2_SHOWN]->u.bd.value != 0)
+                     || (params[A3DR_LIGHT2_ENABLE] && params[A3DR_LIGHT2_ENABLE]->u.bd.value != 0);
+    const bool showL3 = (params[A3DR_LIGHT3_SHOWN] && params[A3DR_LIGHT3_SHOWN]->u.bd.value != 0)
+                     || (params[A3DR_LIGHT3_ENABLE] && params[A3DR_LIGHT3_ENABLE]->u.bd.value != 0);
+
+    // 1. Dynamically show/hide Light 2 & Light 3 streams (and always hide internal visibility flags) via AEGP DynamicStreamSuite
+    if (in_data->appl_id != 'PrMr' && gAegpPluginId != 0) {
+        SuiteGuard<AEGP_PFInterfaceSuite1>   pfIf(in_data->pica_basicP, kAEGPPFInterfaceSuite, kAEGPPFInterfaceSuiteVersion1);
+        SuiteGuard<AEGP_StreamSuite5>        streamS(in_data->pica_basicP, kAEGPStreamSuite, kAEGPStreamSuiteVersion5);
+        SuiteGuard<AEGP_DynamicStreamSuite4> dynS(in_data->pica_basicP, kAEGPDynamicStreamSuite, kAEGPDynamicStreamSuiteVersion4);
+        SuiteGuard<AEGP_EffectSuite4>        fxS(in_data->pica_basicP, kAEGPEffectSuite, kAEGPEffectSuiteVersion4);
+
+        if (pfIf && streamS && dynS && fxS) {
+            AEGP_EffectRefH meH = nullptr;
+            if (pfIf->AEGP_GetNewEffectForEffect(gAegpPluginId, in_data->effect_ref, &meH) == A_Err_NONE && meH) {
+                auto setHidden = [&](PF_ParamIndex idx, bool hideB) {
+                    AEGP_StreamRefH sh = nullptr;
+                    if (streamS->AEGP_GetNewEffectStreamByIndex(gAegpPluginId, meH, idx, &sh) == A_Err_NONE && sh) {
+                        AEGP_DynStreamFlags curFlags = 0;
+                        if (dynS->AEGP_GetDynamicStreamFlags(sh, &curFlags) == A_Err_NONE) {
+                            const bool isHidden = (curFlags & AEGP_DynStreamFlag_HIDDEN) != 0;
+                            if (isHidden != hideB) {
+                                dynS->AEGP_SetDynamicStreamFlag(sh, AEGP_DynStreamFlag_HIDDEN, FALSE, hideB ? TRUE : FALSE);
+                            }
+                        }
+                        streamS->AEGP_DisposeStream(sh);
+                    }
+                };
+
+                for (int idx = A3DR_LIGHT2_GROUP_START; idx <= A3DR_LIGHT2_GROUP_END; ++idx) {
+                    setHidden(static_cast<PF_ParamIndex>(idx), !showL2);
+                }
+                for (int idx = A3DR_LIGHT3_GROUP_START; idx <= A3DR_LIGHT3_GROUP_END; ++idx) {
+                    setHidden(static_cast<PF_ParamIndex>(idx), !showL3);
+                }
+                setHidden(A3DR_LIGHT2_SHOWN, true);
+                setHidden(A3DR_LIGHT3_SHOWN, true);
+
+                fxS->AEGP_DisposeEffect(meH);
+            }
+        }
+    }
+
+    // 2. Disable "+ Add Light" button once all 3 lights are visible; re-enable whenever a slot is free
+    if (params[A3DR_ADD_LIGHT_BTN]) {
+        const bool allFull = (showL2 && showL3);
+        const bool isDisabled = (params[A3DR_ADD_LIGHT_BTN]->ui_flags & PF_PUI_DISABLED) != 0;
+        if (allFull != isDisabled) {
+            SuiteGuard<PF_ParamUtilsSuite3> puS(in_data->pica_basicP, kPFParamUtilsSuite, kPFParamUtilsSuiteVersion3);
+            if (puS) {
+                PF_ParamDef copy = *params[A3DR_ADD_LIGHT_BTN];
+                if (allFull) copy.ui_flags |= PF_PUI_DISABLED;
+                else         copy.ui_flags &= ~PF_PUI_DISABLED;
+                puS->PF_UpdateParamUI(in_data->effect_ref, A3DR_ADD_LIGHT_BTN, &copy);
+            }
+        }
+    }
+}
+
+static PF_Err UserChangedParam(
+    PF_InData* in_data,
+    PF_OutData* out_data,
+    PF_ParamDef* params[],
+    const PF_UserChangedParamExtra* which_hit
+) {
+    if (!in_data || !params || !which_hit) return PF_Err_NONE;
+
+    const PF_ParamIndex hit = which_hit->param_index;
+    if (hit == A3DR_ADD_LIGHT_BTN) {
+        const bool showL2 = (params[A3DR_LIGHT2_SHOWN]->u.bd.value != 0) || (params[A3DR_LIGHT2_ENABLE]->u.bd.value != 0);
+        const bool showL3 = (params[A3DR_LIGHT3_SHOWN]->u.bd.value != 0) || (params[A3DR_LIGHT3_ENABLE]->u.bd.value != 0);
+        if (!showL2) {
+            params[A3DR_LIGHT2_SHOWN]->u.bd.value = TRUE;
+            params[A3DR_LIGHT2_SHOWN]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+            params[A3DR_LIGHT2_ENABLE]->u.bd.value = TRUE;
+            params[A3DR_LIGHT2_ENABLE]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        } else if (!showL3) {
+            params[A3DR_LIGHT3_SHOWN]->u.bd.value = TRUE;
+            params[A3DR_LIGHT3_SHOWN]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+            params[A3DR_LIGHT3_ENABLE]->u.bd.value = TRUE;
+            params[A3DR_LIGHT3_ENABLE]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        }
+        SyncLightVisibilityUI(in_data, params);
+    } else if (hit == A3DR_LIGHT2_REMOVE_BTN) {
+        params[A3DR_LIGHT2_SHOWN]->u.bd.value = FALSE;
+        params[A3DR_LIGHT2_SHOWN]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        params[A3DR_LIGHT2_ENABLE]->u.bd.value = FALSE;
+        params[A3DR_LIGHT2_ENABLE]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        SyncLightVisibilityUI(in_data, params);
+    } else if (hit == A3DR_LIGHT3_REMOVE_BTN) {
+        params[A3DR_LIGHT3_SHOWN]->u.bd.value = FALSE;
+        params[A3DR_LIGHT3_SHOWN]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        params[A3DR_LIGHT3_ENABLE]->u.bd.value = FALSE;
+        params[A3DR_LIGHT3_ENABLE]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE;
+        SyncLightVisibilityUI(in_data, params);
+    }
+
+    return PF_Err_NONE;
+}
+
+static PF_Err UpdateParameterUI(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[]) {
+    SyncLightVisibilityUI(in_data, params);
+    return PF_Err_NONE;
 }
 
 static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extra) {
@@ -1060,6 +1244,12 @@ extern "C" DllExport PF_Err EffectMain(
                 break;
             case PF_Cmd_PARAMS_SETUP:
                 err = ParamsSetup(in_data, out_data);
+                break;
+            case PF_Cmd_USER_CHANGED_PARAM:
+                err = UserChangedParam(in_data, out_data, params, reinterpret_cast<const PF_UserChangedParamExtra*>(extra));
+                break;
+            case PF_Cmd_UPDATE_PARAMS_UI:
+                err = UpdateParameterUI(in_data, out_data, params);
                 break;
             case PF_Cmd_SMART_PRE_RENDER:
                 err = PreRender(in_data, out_data, reinterpret_cast<PF_PreRenderExtra*>(extra));
